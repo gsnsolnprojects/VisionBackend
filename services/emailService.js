@@ -2,12 +2,15 @@
  * Sends the app's emails (verify email, reset password, sign-in link, invites, join requests).
  *
  * EMAIL_MODE=ses  -> Amazon SES (production). The server's IAM role needs ses:SendEmail.
+ * EMAIL_MODE=smtp -> our own mailbox (vision_m@gsnsoln.com on mail.gsnsoln.com:465) while SES is
+ *                    not approved. Needs SMTP_PASS; SMTP_HOST/PORT/USER/FROM have defaults below.
  * EMAIL_MODE=log  -> print the email to the console instead (local development, tests).
  * Default: ses in production, log otherwise.
  *
  * Addresses that bounced or complained (auth.email_suppressions) are skipped.
  */
 const { SESv2Client, SendEmailCommand } = require('@aws-sdk/client-sesv2');
+const nodemailer = require('nodemailer');
 const db = require('../db');
 
 const FROM = process.env.EMAIL_FROM || 'Vision-M Studio <noreply@gsnsoln.in>';
@@ -15,6 +18,24 @@ const REPLY_TO = process.env.EMAIL_REPLY_TO || 'vision_m@gsnsoln.com';
 const BRAND_URL = 'https://visionm.gsnsoln.in';
 
 let ses = null;
+let smtp = null;
+const SMTP_USER = process.env.SMTP_USER || 'vision_m@gsnsoln.com';
+const SMTP_FROM = process.env.SMTP_FROM || `Vision-M Studio <${SMTP_USER}>`;
+function smtpTransport() {
+  if (!smtp) {
+    const port = Number(process.env.SMTP_PORT || 465);
+    smtp = nodemailer.createTransport({
+      host: process.env.SMTP_HOST || 'mail.gsnsoln.com',
+      port,
+      secure: port === 465,
+      auth: { user: SMTP_USER, pass: process.env.SMTP_PASS },
+      connectionTimeout: 15000,
+      greetingTimeout: 15000,
+      socketTimeout: 30000,
+    });
+  }
+  return smtp;
+}
 function mode() {
   return process.env.EMAIL_MODE || (process.env.NODE_ENV === 'production' ? 'ses' : 'log');
 }
@@ -65,6 +86,15 @@ async function sendEmail({ to, subject, html, text }) {
     if (outbox.length > 50) outbox.shift();
     console.log(`\n[email:log] To: ${to}\n[email:log] Subject: ${subject}\n[email:log] ${text}\n`);
     return { sent: true, mode: 'log' };
+  }
+  if (mode() === 'smtp') {
+    try {
+      await smtpTransport().sendMail({ from: SMTP_FROM, replyTo: REPLY_TO, to, subject, html, text });
+      return { sent: true, mode: 'smtp' };
+    } catch (err) {
+      console.error(`[email] SMTP send to ${to} failed:`, err.code || err.name, err.message);
+      return { sent: false, reason: err.message };
+    }
   }
   try {
     if (!ses) ses = new SESv2Client({ region: process.env.SES_REGION || 'ap-south-1' });
