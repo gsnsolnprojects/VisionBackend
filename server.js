@@ -87,6 +87,9 @@ app.use('/api/auth', require('./routes/auth'));
 // ✅ Organisation invite lookup for the invite link page (public: the secret token is the access)
 app.use('/api/invites', require('./routes/invitesPublic'));
 
+// ✅ Amazon SES bounces and complaints via Amazon SNS (public: each message's AWS signature is checked)
+app.use('/api/email-events', require('./routes/emailEvents'));
+
 // ✅ Global authentication middleware for all /api routes
 // This ensures all API endpoints require authentication by default
 // Public routes (like /health) are registered before this middleware
