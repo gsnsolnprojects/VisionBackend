@@ -21,6 +21,7 @@ const db = require('../db');
 const email = require('../services/emailService');
 const { revokeAllSessions } = require('../services/authService');
 const { invalidateUserCache, invalidateCompanyCache } = require('../middleware/authMiddleware');
+const { startTrialIfEligible, sendTrialStartedEmail } = require('../services/trialService');
 
 const router = express.Router();
 
@@ -150,10 +151,21 @@ router.post('/company', route(async (req, res) => {
       throw err;
     }
     await c.query(`update public.profiles set company_id = $2, role = 'workspace_admin' where id = $1`, [req.user.id, created.id]);
-    return created;
+    // 1-day free trial for the creator's new organisation (once per email)
+    const trial = await startTrialIfEligible(c, {
+      companyId: created.id,
+      companyName: created.name,
+      userId: req.user.id,
+      email: req.user.email || contactEmail,
+    });
+    return { ...created, trial };
   });
   invalidateUserCache(req.user.id);
-  res.json({ ok: true, company });
+  const { trial, ...saved } = company;
+  if (trial.started) {
+    await sendTrialStartedEmail({ to: req.user.email, name: req.user.name, companyName: saved.name, endsAt: trial.endsAt });
+  }
+  res.json({ ok: true, company: saved, trial: trial.started ? { endsAt: trial.endsAt } : null });
 }));
 
 // ---- Members --------------------------------------------------------------------------------
@@ -436,6 +448,7 @@ router.post('/join-requests/approve', route(async (req, res) => {
   const role = req.body?.role ? String(req.body.role) : 'viewer';
   if (!ASSIGNABLE_ROLES.includes(role)) throw new HttpError(400, `Invalid role: ${role}`, { success: false });
   const request = await loadRequestForAdmin(req, { id: req.body?.id, token: req.body?.token });
+  let newTrial = { started: false };
   const result = await db.asSystem(async (c) => {
     await c.query(`update public.workspace_join_requests set status = 'approved' where id = $1`, [request.id]);
     const { rows: existing } = await c.query(
@@ -453,6 +466,12 @@ router.post('/join-requests/approve', route(async (req, res) => {
       );
       companyId = created[0].id;
       isNewCompany = true;
+      newTrial = await startTrialIfEligible(c, {
+        companyId,
+        companyName: request.company_name,
+        userId: request.user_id,
+        email: requester[0].email,
+      });
     }
     const savedRole = isNewCompany ? 'workspace_admin' : role;
     await c.query('update public.profiles set company_id = $2, role = $3 where id = $1', [request.user_id, companyId, savedRole]);
@@ -462,6 +481,9 @@ router.post('/join-requests/approve', route(async (req, res) => {
   invalidateUserCache(request.user_id);
   if (result.person?.email) {
     await email.joinRequestApproved({ to: result.person.email, name: result.person.name, companyName: request.company_name, link: `${appUrl(req)}/dashboard` });
+    if (newTrial.started) {
+      await sendTrialStartedEmail({ to: result.person.email, name: result.person.name, companyName: request.company_name, endsAt: newTrial.endsAt });
+    }
   }
   res.json({ success: true, message: 'Request approved', companyId: result.companyId, role: result.role });
 }));

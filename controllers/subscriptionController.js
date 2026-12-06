@@ -1,7 +1,7 @@
 const db = require('../db');
 const razorpay = require('../services/razorpayService');
 const { invalidateCompanyCache } = require('../middleware/authMiddleware');
-const { PLANS, PLAN_ORDER } = require('../utils/plans');
+const { PLANS, PLAN_ORDER, TRIAL } = require('../utils/plans');
 const { countActiveLiveStreams } = require('./inferenceController');
 
 /**
@@ -48,8 +48,10 @@ const getSubscription = async (req, res) => {
             isUnlimited: subscription.is_unlimited,
             cancelAtPeriodEnd: !!subscription.cancel_at_period_end,
             hasPaidSubscription: !!subscription.razorpay_subscription_id,
+            trialStartedAt: subscription.trial_started_at || null,
           }
         : null,
+      trial: { name: TRIAL.name, hours: TRIAL.hours, limits: TRIAL.limits, highlights: TRIAL.highlights },
       access,
       usage: {
         users: members.count || 0,
@@ -75,7 +77,7 @@ const startCheckout = async (req, res) => {
     if (!canManageBilling(req.user)) {
       return res.status(403).json({ error: 'Forbidden', message: 'Only a workspace admin can choose a plan for the organisation' });
     }
-    if (!PLANS[plan]) {
+    if (!PLAN_ORDER.includes(plan)) {
       return res.status(400).json({ error: 'Invalid plan', message: `Unknown plan: ${plan}` });
     }
 

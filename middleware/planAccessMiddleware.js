@@ -8,6 +8,7 @@ const { countActiveLiveStreams } = require('../controllers/inferenceController')
  * active plan (req.user.access.mode === 'full', set by authMiddleware from the
  * company's subscription), and the plan's own limits:
  *  - no plan / payment stopped -> blocked ("choose a plan")
+ *  - free trial over -> blocked ("your trial has ended, subscribe"); a running trial is 'full'
  *  - plans without trainOnOwnDatasets -> can't upload their own datasets; they work with
  *    GSN sample datasets instead (dataset count/size limits: datasetAllowanceMiddleware)
  *  - live camera -> limited to the plan's liveCameraStreams
@@ -42,6 +43,9 @@ const OWN_DATASET_UPLOADS = [/^\/api\/dataset\/upload$/, /^\/api\/dataset\/[^/]+
 const PLAN_REQUIRED_MESSAGE =
   'Your workspace needs an active plan to do this. Choose a plan in Settings → Billing.';
 
+const TRIAL_ENDED_MESSAGE =
+  'Your free trial has ended. Your datasets and models are saved: subscribe in Settings → Billing to keep going.';
+
 function deny(res, code, message) {
   // 402 Payment Required; "error" carries the readable text because some screens only show that field
   return res.status(402).json({ error: message, message, code });
@@ -57,6 +61,7 @@ function requirePlanForWork(req, res, next) {
 
   const access = req.user.access;
   if (!access || access.mode !== 'full') {
+    if (access?.reason === 'trial_ended') return deny(res, 'trial_ended', TRIAL_ENDED_MESSAGE);
     return deny(res, 'plan_required', PLAN_REQUIRED_MESSAGE);
   }
 
@@ -85,4 +90,4 @@ function requirePlanForWork(req, res, next) {
   next();
 }
 
-module.exports = { requirePlanForWork, PLAN_REQUIRED_MESSAGE };
+module.exports = { requirePlanForWork, PLAN_REQUIRED_MESSAGE, TRIAL_ENDED_MESSAGE };

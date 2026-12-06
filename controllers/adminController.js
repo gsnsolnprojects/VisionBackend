@@ -23,7 +23,8 @@ const db = require('../db');
 const { revokeAllSessions } = require('../services/authService');
 const razorpay = require('../services/razorpayService');
 const auditService = require('../services/auditService');
-const { PLANS } = require('../utils/plans');
+const { PLANS, TRIAL } = require('../utils/plans');
+const { extendTrial } = require('../services/trialService');
 const { invalidateUserCache, invalidateCompanyCache } = require('../middleware/authMiddleware');
 const { removeLibraryEntriesForDatasets } = require('../services/sampleLibraryService');
 
@@ -424,7 +425,7 @@ const listCompanies = async (req, res) => {
         subscription: sub
           ? {
               plan: sub.plan,
-              planName: PLANS[sub.plan]?.name || null,
+              planName: PLANS[sub.plan]?.name || (sub.plan === TRIAL.id ? TRIAL.name : null),
               status: sub.status,
               currentPeriodEnd: sub.current_period_end,
               isUnlimited: !!sub.is_unlimited,
@@ -432,6 +433,10 @@ const listCompanies = async (req, res) => {
               hasPaidSubscription: !!sub.razorpay_subscription_id,
               // Playground given by the superadmin, without a Razorpay subscription
               freePlayground: sub.plan === 'playground' && sub.status === 'active' && !sub.razorpay_subscription_id,
+              // 1-day free trial: running until trialEndsAt, or ended (status stays 'trialing')
+              onTrial: sub.plan === TRIAL.id,
+              trialStartedAt: sub.trial_started_at || null,
+              trialEndsAt: sub.plan === TRIAL.id ? sub.current_period_end : null,
             }
           : null,
       };
@@ -530,6 +535,35 @@ const setCompanyPlaygroundAccess = async (req, res) => {
   } catch (error) {
     console.error('[admin] set playground access failed:', error);
     res.status(500).json({ error: 'Could not change Playground access', message: error.message });
+  }
+};
+
+/**
+ * POST /api/admin/companies/:companyId/trial/extend
+ * Gives an organisation's free trial one more day (from now, if it has already ended).
+ */
+const extendCompanyTrial = async (req, res) => {
+  try {
+    const { companyId } = req.params;
+    const company = await companyById(companyId);
+    if (!company) return res.status(404).json({ error: 'Not found', message: 'Company not found' });
+
+    const { endsAt } = await extendTrial(companyId);
+    invalidateCompanyCache(companyId);
+
+    auditService.logAction({
+      action: 'update',
+      resourceType: 'company',
+      resourceId: companyId,
+      details: { company: company.name, change: `free trial extended to ${endsAt.toISOString()}`, by: 'superadmin' },
+      req,
+    });
+
+    res.json({ success: true, companyId, trialEndsAt: endsAt });
+  } catch (error) {
+    if (error.status === 409) return res.status(409).json({ error: error.message, message: error.message });
+    console.error('[admin] extend trial failed:', error);
+    res.status(500).json({ error: 'Could not extend the trial', message: error.message });
   }
 };
 
@@ -837,6 +871,7 @@ module.exports = {
   listCompanies,
   setCompanyUnlimited,
   setCompanyPlaygroundAccess,
+  extendCompanyTrial,
   deleteCompany,
   resetCompany,
   deleteCompanyData,

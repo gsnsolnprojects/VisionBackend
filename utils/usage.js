@@ -32,29 +32,45 @@ function monthKeyIST(date = Date.now()) {
   return new Date(new Date(date).getTime() + IST_OFFSET_MS).toISOString().slice(0, 7);
 }
 
-/** Usage kept from this month's deleted runs */
-async function carriedOver(company) {
-  const row = await UsageCarryover.findOne({ company, month: monthKeyIST() }).lean();
-  return row || { trainingRuns: 0, predictions: 0 };
+/**
+ * Where a company's allowance is counted from: a free trial counts its whole trial (so a trial
+ * that runs past the 1st doesn't get a fresh allowance), every plan otherwise this calendar month.
+ * @param {Object} [access] - req.user.access
+ */
+function allowanceStart(access) {
+  if (access?.plan === 'trial' && access.trial?.startedAt) return new Date(access.trial.startedAt);
+  return startOfMonthIST();
 }
 
-/** Training runs started this month */
-async function countTrainingRunsThisMonth(company) {
+/** Usage kept from deleted runs, for the months from `since` on (default: this month) */
+async function carriedOver(company, since = startOfMonthIST()) {
+  const rows = await UsageCarryover.find({ company, month: { $gte: monthKeyIST(since) } }).lean();
+  return rows.reduce(
+    (sum, row) => ({
+      trainingRuns: sum.trainingRuns + (row.trainingRuns || 0),
+      predictions: sum.predictions + (row.predictions || 0),
+    }),
+    { trainingRuns: 0, predictions: 0 }
+  );
+}
+
+/** Training runs started this month, or since `since` (see allowanceStart) */
+async function countTrainingRunsThisMonth(company, since = startOfMonthIST()) {
   const [live, kept] = await Promise.all([
-    TrainingJob.countDocuments({ company, createdAt: { $gte: startOfMonthIST() }, ...COUNTED_RUN }),
-    carriedOver(company),
+    TrainingJob.countDocuments({ company, createdAt: { $gte: since }, ...COUNTED_RUN }),
+    carriedOver(company, since),
   ]);
   return live + (kept.trainingRuns || 0);
 }
 
-/** Images sent for prediction this month (a batch of 20 images counts as 20) */
-async function countPredictionsThisMonth(company) {
+/** Images sent for prediction this month, or since `since` (a batch of 20 images counts as 20) */
+async function countPredictionsThisMonth(company, since = startOfMonthIST()) {
   const [[row], kept] = await Promise.all([
     InferenceJob.aggregate([
-      { $match: { company, createdAt: { $gte: startOfMonthIST() }, status: NOT_WASTED, purpose: { $nin: ['practice', 'learning'] } } },
+      { $match: { company, createdAt: { $gte: since }, status: NOT_WASTED, purpose: { $nin: ['practice', 'learning'] } } },
       { $group: { _id: null, images: { $sum: { $ifNull: ['$progress.totalImages', 0] } } } },
     ]),
-    carriedOver(company),
+    carriedOver(company, since),
   ]);
   return (row?.images ?? 0) + (kept.predictions || 0);
 }
@@ -153,6 +169,7 @@ async function countStoredImages(company) {
 
 module.exports = {
   startOfMonthIST,
+  allowanceStart,
   monthKeyIST,
   keepDeletedUsage,
   keepUsageHistory,

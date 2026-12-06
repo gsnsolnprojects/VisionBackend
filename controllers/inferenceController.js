@@ -15,7 +15,7 @@ const auditService = require('../services/auditService');
 const { buildWorkspaceFilter, validateWorkspaceAccess, canAccessAllWorkspaces } = require('../utils/workspaceScoping');
 const { resolveInferenceImagePath } = require('../utils/resolveInferenceImagePath');
 const { normalizeAssessment } = require('../utils/assessment');
-const { countPredictionsThisMonth, keepDeletedUsage, keepUsageHistory } = require('../utils/usage');
+const { countPredictionsThisMonth, keepDeletedUsage, keepUsageHistory, allowanceStart } = require('../utils/usage');
 const { isPlaygroundCustomer, PLAYGROUND_TEST_LIFETIME_MS, PLAYGROUND_HIDDEN_CLASSES } = require('../services/playgroundRunService');
 const fs = require('fs');
 const fsPromises = require('fs').promises;
@@ -282,14 +282,19 @@ const startBatchInference = async (req, res) => {
     const monthlyPredictions = req.user?.access?.limits?.predictionsPerMonth;
     if (typeof monthlyPredictions === 'number') {
       const requested = isCustomUpload ? uploadedImages.length : totalImages;
-      const used = await countPredictionsThisMonth(req.user.company);
+      const used = await countPredictionsThisMonth(req.user.company, allowanceStart(req.user.access));
       if (used + requested > monthlyPredictions) {
         await Promise.all(uploadedImages.map((f) => (f.path ? fsPromises.unlink(f.path).catch(() => {}) : null)));
         const left = Math.max(0, monthlyPredictions - used);
-        const message =
-          left === 0
-            ? `Your plan includes ${monthlyPredictions.toLocaleString('en-IN')} image predictions a month, and you've used them all. They reset on the 1st.`
-            : `Your plan includes ${monthlyPredictions.toLocaleString('en-IN')} image predictions a month. You have ${left} left, and this needs ${requested}.`;
+        const amount = monthlyPredictions.toLocaleString('en-IN');
+        const onTrial = req.user.access?.plan === 'trial';
+        const message = onTrial
+          ? left === 0
+            ? `Your free trial includes ${amount} image predictions, and you've used them all. Subscribe in Settings → Billing to keep testing.`
+            : `Your free trial includes ${amount} image predictions. You have ${left} left, and this needs ${requested}.`
+          : left === 0
+            ? `Your plan includes ${amount} image predictions a month, and you've used them all. They reset on the 1st.`
+            : `Your plan includes ${amount} image predictions a month. You have ${left} left, and this needs ${requested}.`;
         return res.status(403).json({ error: message, message, code: 'plan_prediction_limit' });
       }
     }

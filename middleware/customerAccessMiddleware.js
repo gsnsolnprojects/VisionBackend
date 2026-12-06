@@ -5,7 +5,7 @@ const Dataset = require('../models/Dataset');
 const Image = require('../models/Image');
 const Model = require('../models/Model');
 const TrainingJob = require('../models/TrainingJob');
-const { countTrainingRunsThisMonth } = require('../utils/usage');
+const { countTrainingRunsThisMonth, allowanceStart } = require('../utils/usage');
 
 /**
  * Customer access rules (everyone outside GSN)
@@ -192,6 +192,14 @@ async function checkCustomerTraining(user, { modelType, modelSize, modelKey, bas
     if (!CUSTOMER_MODEL_SIZES.includes(letter)) {
       return { status: 403, message: 'Your workspace can train nano or small models only.' };
     }
+    // The free trial trains nano models only
+    const planSizes = user.access?.limits?.modelSizes;
+    if (Array.isArray(planSizes) && !planSizes.includes(letter)) {
+      return {
+        status: 403,
+        message: 'Your free trial can train nano models. Subscribe in Settings → Billing to train small models too.',
+      };
+    }
   }
 
   const [own, pending] = await Promise.all([countOwnModels(user.company), countPendingTrainings(user.company)]);
@@ -203,10 +211,13 @@ async function checkCustomerTraining(user, { modelType, modelSize, modelKey, bas
   }
 
   const monthlyRuns = user.access?.limits?.trainingRunsPerMonth;
-  if (typeof monthlyRuns === 'number' && (await countTrainingRunsThisMonth(user.company)) >= monthlyRuns) {
+  if (typeof monthlyRuns === 'number' && (await countTrainingRunsThisMonth(user.company, allowanceStart(user.access))) >= monthlyRuns) {
     return {
       status: 403,
-      message: `Your plan includes ${monthlyRuns} training runs a month, and you've used them all. They reset on the 1st.`,
+      message:
+        user.access?.plan === 'trial'
+          ? `Your free trial includes ${monthlyRuns} training runs, and you've used them. Subscribe in Settings → Billing to keep training.`
+          : `Your plan includes ${monthlyRuns} training runs a month, and you've used them all. They reset on the 1st.`,
     };
   }
   return null;

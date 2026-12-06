@@ -11,7 +11,7 @@ const auditService = require('../services/auditService');
 const path = require('path');
 const { deleteProjectRow } = require('../services/accountService');
 const { removeLibraryEntriesForDatasets } = require('../services/sampleLibraryService');
-const { countStoredImages, countTrainingRunsThisMonth, countPredictionsThisMonth, keepDeletedUsage, keepUsageHistory } = require('../utils/usage');
+const { countStoredImages, countTrainingRunsThisMonth, countPredictionsThisMonth, keepDeletedUsage, keepUsageHistory, allowanceStart } = require('../utils/usage');
 const UsageRecord = require('../models/UsageRecord');
 const { getPathProgress } = require('../services/playgroundProgressService');
 
@@ -614,8 +614,8 @@ const getLearningProgress = async (req, res) => {
         Model.countDocuments({ company, linkedFrom: null }),
         InferenceJob.countDocuments({ company, status: 'completed', purpose: { $ne: 'practice' } }),
         countStoredImages(company),
-        countTrainingRunsThisMonth(company),
-        countPredictionsThisMonth(company),
+        countTrainingRunsThisMonth(company, allowanceStart(req.user?.access)),
+        countPredictionsThisMonth(company, allowanceStart(req.user?.access)),
         getPathProgress(company),
       ]);
     res.json({ datasets, sampleDatasets, models, predictions, storedImages, trainingRunsThisMonth, predictionsThisMonth, path });

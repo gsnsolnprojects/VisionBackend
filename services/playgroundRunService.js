@@ -34,8 +34,9 @@ const PLAYGROUND_REPORT_LIFETIME_MS = 24 * 60 * 60 * 1000; // 24 hours
 const REPORTS_DIR = path.join(process.cwd(), 'reports', 'playground');
 const GSN_LOGO = path.join(__dirname, '..', 'assets', 'gsn-logo.png');
 
+// The 1-day free trial is the Playground too
 const isPlaygroundCustomer = (user) =>
-  user?.access?.plan === 'playground' && String(user?.company || '').trim().toLowerCase() !== 'gsn';
+  ['playground', 'trial'].includes(user?.access?.plan) && String(user?.company || '').trim().toLowerCase() !== 'gsn';
 
 /** Delete a test's photos (results and uploaded originals) and mark it closed */
 async function closeRun(job) {

@@ -324,12 +324,13 @@ test('projects: you see and change only your own organisation\'s', async () => {
   const orgA = await a.c.call('POST', '/api/account/company', { companyName: `OrgA ${uniq()}`, adminEmail: 'a@example.com' });
   await b.c.call('POST', '/api/account/company', { companyName: `OrgB ${uniq()}`, adminEmail: 'b@example.com' });
 
-  // No plan yet: the database refuses new projects with the message people see today
+  // Free trial over and no plan: the database refuses new projects with the message people see today
+  await db.query(`update public.company_subscriptions set current_period_end = now() - interval '1 minute' where company_id = $1`, [orgA.body.company.id]);
   const noPlan = await a.c.call('POST', '/api/account/projects', { name: 'Line 1' });
   assert.equal(noPlan.status, 400);
   assert.match(noPlan.body.error, /needs an active plan/);
 
-  await db.upsert('public.company_subscriptions', { company_id: orgA.body.company.id, plan: 'playground', status: 'active' }, 'company_id');
+  await db.upsert('public.company_subscriptions', { company_id: orgA.body.company.id, plan: 'playground', status: 'active', current_period_end: null }, 'company_id');
   const created = await a.c.call('POST', '/api/account/projects', { name: 'Line 1', description: 'd', project_type: 'generic' });
   assert.equal(created.status, 201, JSON.stringify(created.body));
   const pid = created.body.project.id;
@@ -343,6 +344,96 @@ test('projects: you see and change only your own organisation\'s', async () => {
   const renamed = await a.c.call('PATCH', `/api/account/projects/${pid}`, { name: 'Line 1 renamed' });
   assert.equal(renamed.body.project.name, 'Line 1 renamed');
   assert.equal((await a.c.call('DELETE', `/api/account/projects/${pid}`)).body.deleted, 1);
+});
+
+// ---- 1-day free trial ------------------------------------------------------------------------
+
+test('free trial: a new organisation gets 24 hours, once per email, with a welcome email', async () => {
+  const { c, email: address } = await newUser('Trial Person');
+  const before = Date.now();
+  const r = await c.call('POST', '/api/account/company', { companyName: `Trial ${uniq()}`, adminEmail: 'x@example.com' });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.ok(r.body.trial?.endsAt, 'the answer says the trial started');
+  const companyId = r.body.company.id;
+
+  const sub = await db.one('select * from public.company_subscriptions where company_id = $1', [companyId]);
+  assert.equal(sub.plan, 'trial');
+  assert.equal(sub.status, 'trialing');
+  const hours = (new Date(sub.current_period_end) - new Date(sub.trial_started_at)) / 3600000;
+  assert.equal(hours, 24);
+  assert.ok(new Date(sub.trial_started_at).getTime() >= before - 5000);
+  assert.ok(outbox.some((m) => m.to === address && /free trial/i.test(m.subject)), 'welcome email sent');
+
+  // The trial may create its 1 project, not a second
+  assert.equal((await c.call('POST', '/api/account/projects', { name: 'Line 1' })).status, 201);
+  const second = await c.call('POST', '/api/account/projects', { name: 'Line 2' });
+  assert.equal(second.status, 400);
+  assert.match(second.body.error, /1 project/);
+
+  // Same email, new organisation after leaving the first: no second trial
+  await db.query('update public.profiles set company_id = null, role = null where company_id = $1', [companyId]);
+  await db.query('delete from public.companies where id = $1', [companyId]);
+  const { invalidateUserCache } = require('../middleware/authMiddleware');
+  const me = await db.one('select id from public.profiles where lower(email) = lower($1)', [address]);
+  invalidateUserCache(me.id);
+  const again = await c.call('POST', '/api/account/company', { companyName: `Trial again ${uniq()}`, adminEmail: 'x@example.com' });
+  assert.equal(again.status, 200, JSON.stringify(again.body));
+  assert.equal(again.body.trial, null);
+  const sub2 = await db.one('select plan, status from public.company_subscriptions where company_id = $1', [again.body.company.id]);
+  assert.equal(sub2.plan, null);
+  assert.equal(sub2.status, 'none');
+});
+
+test('free trial: reminder and ended emails go out once; extending gives another day', async () => {
+  const { sendTrialEmails, extendTrial } = require('../services/trialService');
+  const { c, email: address } = await newUser();
+  const r = await c.call('POST', '/api/account/company', { companyName: `TrialMail ${uniq()}`, adminEmail: 'x@example.com' });
+  const companyId = r.body.company.id;
+  const count = (re) => outbox.filter((m) => m.to === address && re.test(m.subject)).length;
+
+  // 2 hours left -> reminder, once
+  await db.query(`update public.company_subscriptions set current_period_end = now() + interval '2 hours' where company_id = $1`, [companyId]);
+  await sendTrialEmails();
+  await sendTrialEmails();
+  assert.equal(count(/ends in a few hours/), 1);
+
+  // Over -> ended email, once
+  await db.query(`update public.company_subscriptions set current_period_end = now() - interval '1 minute' where company_id = $1`, [companyId]);
+  await sendTrialEmails();
+  await sendTrialEmails();
+  assert.equal(count(/has ended/), 1);
+
+  // Superadmin extends: a day from now, and it can be reminded again
+  const { endsAt } = await extendTrial(companyId);
+  const hoursLeft = (endsAt - Date.now()) / 3600000;
+  assert.ok(hoursLeft > 23.9 && hoursLeft <= 24, `about 24 hours left, got ${hoursLeft}`);
+  const sub = await db.one('select status from public.company_subscriptions where company_id = $1', [companyId]);
+  assert.equal(sub.status, 'trialing');
+
+  // A subscribed organisation never gets the trial emails
+  await db.upsert('public.company_subscriptions', { company_id: companyId, plan: 'playground', status: 'active', current_period_end: null }, 'company_id');
+  await db.query('update public.trial_claims set ended_email_sent_at = null where company_id = $1', [companyId]);
+  await sendTrialEmails();
+  assert.equal(count(/has ended/), 1);
+  await assert.rejects(extendTrial(companyId), /not on a free trial/);
+});
+
+test('free trial: a stray Razorpay event does not end a running trial', async () => {
+  const razorpay = require('../services/razorpayService');
+  const { c } = await newUser();
+  const r = await c.call('POST', '/api/account/company', { companyName: `TrialRzp ${uniq()}`, adminEmail: 'x@example.com' });
+  const companyId = r.body.company.id;
+  const notes = { app: 'visionm', company_id: companyId, plan_id: 'playground' };
+
+  const stray = await razorpay.applyRazorpaySubscription({ id: `sub_${uniq()}`, status: 'cancelled', notes });
+  assert.equal(stray.applied, false);
+  assert.equal((await db.one('select status from public.company_subscriptions where company_id = $1', [companyId])).status, 'trialing');
+
+  // Paying replaces the trial with the plan
+  const paid = await razorpay.applyRazorpaySubscription({ id: `sub_${uniq()}`, status: 'active', notes, current_end: Math.floor(Date.now() / 1000) + 30 * 86400 });
+  assert.equal(paid.applied, true);
+  const sub = await db.one('select plan, status from public.company_subscriptions where company_id = $1', [companyId]);
+  assert.deepEqual(sub, { plan: 'playground', status: 'active' });
 });
 
 test('members cannot make themselves superadmin or change their own organisation', async () => {

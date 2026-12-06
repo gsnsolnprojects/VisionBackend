@@ -176,8 +176,48 @@ function joinRequestApproved({ to, name, companyName, link }) {
   });
 }
 
+/** "6 Dec, 4:30 pm" in India time */
+function indiaTime(date) {
+  return new Date(date).toLocaleString('en-IN', {
+    timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', hour12: true,
+  });
+}
+
+function trialStarted({ to, name, companyName, endsAt, link }) {
+  const hi = name ? `Hi ${escapeHtml(name)},` : 'Hi,';
+  const until = indiaTime(endsAt);
+  return sendEmail({
+    to,
+    subject: 'Your 1-day free trial of Vision-M Studio has started',
+    html: layout('Your free trial has started', `<p>${hi}</p><p><strong>${escapeHtml(companyName || 'Your organisation')}</strong> can use Vision-M Studio free until <strong>${escapeHtml(until)} (India time)</strong>.</p><p>In your trial you can:</p><ul><li>Try GSN's sample datasets and the guided Level 1</li><li>Upload 1 dataset of your own (up to 50 images) and label it</li><li>Train 2 nano models</li><li>Test them on up to 100 images</li></ul><p>Everything you make stays in your account. Subscribe any time to keep going.</p>${button(link, 'Open Vision-M Studio')}`),
+    text: `${name ? `Hi ${name},` : 'Hi,'}\n\n${companyName || 'Your organisation'} can use Vision-M Studio free until ${until} (India time).\n\nIn your trial: GSN sample datasets and the guided Level 1, 1 dataset of your own (up to 50 images), 2 nano training runs and 100 image predictions.\n\nEverything you make stays in your account. Subscribe any time to keep going.\n${link}`,
+  });
+}
+
+function trialEndingSoon({ to, companyName, endsAt, link }) {
+  const until = indiaTime(endsAt);
+  return sendEmail({
+    to,
+    subject: 'Your Vision-M Studio free trial ends in a few hours',
+    html: layout('Your free trial ends soon', `<p>The free trial for <strong>${escapeHtml(companyName || 'your organisation')}</strong> ends at <strong>${escapeHtml(until)} (India time)</strong>.</p><p>Your datasets, labels and models stay saved. Subscribe to keep training and testing without a break.</p>${button(link, 'Choose a plan')}`),
+    text: `The free trial for ${companyName || 'your organisation'} ends at ${until} (India time). Your datasets, labels and models stay saved. Subscribe to keep going:\n${link}`,
+  });
+}
+
+function trialEnded({ to, companyName, link }) {
+  return sendEmail({
+    to,
+    subject: 'Your Vision-M Studio free trial has ended. Your model is waiting',
+    html: layout('Your free trial has ended', `<p>The free trial for <strong>${escapeHtml(companyName || 'your organisation')}</strong> is over.</p><p>Nothing has been deleted: your datasets, labels and trained models are saved in your account. You can still view them. Subscribe to train and test again, and everything opens straight away.</p>${button(link, 'Subscribe and continue')}`),
+    text: `The free trial for ${companyName || 'your organisation'} is over. Your datasets, labels and trained models are saved. Subscribe to train and test again:\n${link}`,
+  });
+}
+
 module.exports = {
   sendEmail,
+  trialStarted,
+  trialEndingSoon,
+  trialEnded,
   verifyEmail,
   resetPassword,
   magicLogin,

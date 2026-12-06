@@ -780,7 +780,10 @@ const getModelQuota = async (req, res) => {
       limited: true,
       limit: CUSTOMER_MODEL_LIMIT,
       used: own + pending,
-      sizes: CUSTOMER_MODEL_SIZES,
+      // The free trial trains nano only (access.limits.modelSizes)
+      sizes: Array.isArray(req.user.access?.limits?.modelSizes)
+        ? CUSTOMER_MODEL_SIZES.filter((s) => req.user.access.limits.modelSizes.includes(s))
+        : CUSTOMER_MODEL_SIZES,
     });
   } catch (error) {
     console.error('Error getting model quota:', error);

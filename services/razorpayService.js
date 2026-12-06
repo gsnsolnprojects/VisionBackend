@@ -208,6 +208,10 @@ async function applyRazorpaySubscription(rzpSub) {
   if (freeGrant && status !== 'active') {
     return { applied: false, reason: 'organisation has free access from the superadmin' };
   }
+  // Nor let an abandoned checkout end a free trial that is still running
+  if (current?.status === 'trialing' && status !== 'active') {
+    return { applied: false, reason: 'organisation is on its free trial' };
+  }
 
   const update = {
     company_id: notes.company_id,

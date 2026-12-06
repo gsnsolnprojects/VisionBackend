@@ -15,6 +15,7 @@ const {
   getRevenue,
   listJobs,
   listAudit,
+  extendCompanyTrial,
 } = require('../controllers/adminController');
 const {
   listLibrary,
@@ -39,6 +40,7 @@ const { getIndustrySettings, setIndustryDifficulty } = require('../controllers/p
 /**
  * Superadmin Routes (GSN platform admin only)
  *
+ * POST   /api/admin/companies/:companyId/trial/extend   one more day of free trial
  * GET    /api/admin/overview
  * GET    /api/admin/users
  * POST   /api/admin/users/:userId/status
@@ -68,6 +70,7 @@ router.delete('/users/:userId', deleteUser);
 router.get('/companies', listCompanies);
 router.patch('/companies/:companyId/unlimited', setCompanyUnlimited);
 router.patch('/companies/:companyId/playground', setCompanyPlaygroundAccess);
+router.post('/companies/:companyId/trial/extend', extendCompanyTrial);
 router.delete('/companies/:companyId', deleteCompany);
 router.post('/companies/:companyId/reset', resetCompany);
 router.get('/revenue', getRevenue);

@@ -266,6 +266,13 @@ const startServer = async () => {
     setTimeout(runSweep, 30 * 1000);
     setInterval(runSweep, 5 * 60 * 1000);
 
+    // Free trial emails: "a few hours left" and "trial ended", each sent once
+    const { sendTrialEmails } = require('./services/trialService');
+    const runTrialEmails = () =>
+      sendTrialEmails().catch((error) => console.error('[trial] email sweep failed:', error.message));
+    setTimeout(runTrialEmails, 60 * 1000);
+    setInterval(runTrialEmails, 10 * 60 * 1000);
+
     // ✅ Start Express server
     app.listen(PORT, () => {
       console.log(`✅ Server running on http://localhost:${PORT}`);
