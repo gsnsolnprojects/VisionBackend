@@ -324,8 +324,17 @@ test('projects: you see and change only your own organisation\'s', async () => {
   const orgA = await a.c.call('POST', '/api/account/company', { companyName: `OrgA ${uniq()}`, adminEmail: 'a@example.com' });
   await b.c.call('POST', '/api/account/company', { companyName: `OrgB ${uniq()}`, adminEmail: 'b@example.com' });
 
-  // Free trial over and no plan: the database refuses new projects with the message people see today
+  // Free trial over: new projects refused with the trial-ended message
   await db.query(`update public.company_subscriptions set current_period_end = now() - interval '1 minute' where company_id = $1`, [orgA.body.company.id]);
+  require('../middleware/authMiddleware').invalidateCompanyCache(orgA.body.company.id);
+  const trialOver = await a.c.call('POST', '/api/account/projects', { name: 'Line 1' });
+  assert.equal(trialOver.status, 402);
+  assert.equal(trialOver.body.code, 'trial_ended');
+  assert.match(trialOver.body.error, /free trial has ended/);
+
+  // No plan at all: the database rule still refuses, with the general message
+  await db.query(`update public.company_subscriptions set plan = null, status = 'none', current_period_end = null where company_id = $1`, [orgA.body.company.id]);
+  require('../middleware/authMiddleware').invalidateCompanyCache(orgA.body.company.id);
   const noPlan = await a.c.call('POST', '/api/account/projects', { name: 'Line 1' });
   assert.equal(noPlan.status, 400);
   assert.match(noPlan.body.error, /needs an active plan/);

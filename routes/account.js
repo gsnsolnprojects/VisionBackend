@@ -22,6 +22,7 @@ const email = require('../services/emailService');
 const { revokeAllSessions } = require('../services/authService');
 const { invalidateUserCache, invalidateCompanyCache } = require('../middleware/authMiddleware');
 const { startTrialIfEligible, sendTrialStartedEmail } = require('../services/trialService');
+const { TRIAL_ENDED_MESSAGE } = require('../middleware/planAccessMiddleware');
 
 const router = express.Router();
 
@@ -298,6 +299,10 @@ router.post('/projects', route(async (req, res) => {
   if (!req.user.company_id) throw new HttpError(400, 'Create or join an organisation first');
   const name = text(req.body?.name, 200);
   if (!name) throw new HttpError(400, 'Project name is required');
+  // The database rule blocks this too, but with the general "needs a plan" text
+  if (req.user.access?.reason === 'trial_ended') {
+    throw new HttpError(402, TRIAL_ENDED_MESSAGE, { code: 'trial_ended' });
+  }
   const { rows } = await db.asUser(me(req), (c) =>
     c.query(
       `insert into public.projects (name, description, company_id, created_by, project_type)
