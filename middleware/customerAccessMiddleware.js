@@ -17,7 +17,7 @@ const { countTrainingRunsThisMonth, allowanceStart } = require('../utils/usage')
  *  - with trainOnOwnDatasets they can upload a dataset and add/delete its files, label it
  *    and edit its classes (plan limits on count, images and file size: utils/datasetAllowance)
  *  - they can augment their own labelled datasets (up to CUSTOMER_AUGMENT_MAX photos), not duplicate
- *  - they can train only nano or small models, at most CUSTOMER_MODEL_LIMIT per company
+ *  - they can train only nano or small models, at most CUSTOMER_MODEL_LIMIT per person
  *    (deleting a model frees its slot; linked sample models don't count), and no more than
  *    the plan's trainingRunsPerMonth
  *
@@ -149,12 +149,29 @@ async function countLabelledPhotos(dataset) {
   return Image.countDocuments({ datasetId: dataset._id, hasLabels: true });
 }
 
-/** Models a customer company has trained itself (linked sample models don't count) */
-const countOwnModels = (company) => Model.countDocuments({ company, linkedFrom: null });
+const PENDING_TRAINING = { $in: ['queued', 'pending', 'running'] };
 
-/** Training jobs still on their way to becoming a model */
-const countPendingTrainings = (company) =>
-  TrainingJob.countDocuments({ company, status: { $in: ['queued', 'pending', 'running'] } });
+/**
+ * Models this person trained in their company (linked sample models don't count). Everyone in a
+ * company, school or college trains on their own, so one student's models never use up another's.
+ */
+async function countOwnModels(user) {
+  const jobs = await TrainingJob.distinct('_id', { company: user.company, 'startedBy.userId': String(user.id) });
+  return jobs.length ? Model.countDocuments({ company: user.company, linkedFrom: null, jobId: { $in: jobs } }) : 0;
+}
+
+/** This person's training jobs still on their way to becoming a model */
+const countPendingTrainings = (user) =>
+  TrainingJob.countDocuments({ company: user.company, 'startedBy.userId': String(user.id), status: PENDING_TRAINING });
+
+/**
+ * Is anyone training (or waiting to train) on this dataset, or on the extra photos made from it?
+ * Its photos and labels must not change under that run; other datasets are free to change.
+ */
+async function isDatasetTraining(dataset) {
+  const copies = await Dataset.distinct('_id', { parentDatasetId: dataset._id });
+  return !!(await TrainingJob.exists({ datasetId: { $in: [dataset._id, ...copies] }, status: PENDING_TRAINING }));
+}
 
 /** The size letter of a YOLO size/key: "s", "v8s", "base-v11s-seg" -> "s" */
 function sizeLetter(modelSize, modelKey) {
@@ -202,11 +219,11 @@ async function checkCustomerTraining(user, { modelType, modelSize, modelKey, bas
     }
   }
 
-  const [own, pending] = await Promise.all([countOwnModels(user.company), countPendingTrainings(user.company)]);
+  const [own, pending] = await Promise.all([countOwnModels(user), countPendingTrainings(user)]);
   if (own + pending >= CUSTOMER_MODEL_LIMIT) {
     return {
       status: 403,
-      message: `Your workspace can keep ${CUSTOMER_MODEL_LIMIT} trained models. Delete one to train a new one.`,
+      message: `You can keep ${CUSTOMER_MODEL_LIMIT} trained models. Delete one to train a new one.`,
     };
   }
 
@@ -235,4 +252,5 @@ module.exports = {
   checkCustomerTraining,
   countOwnModels,
   countPendingTrainings,
+  isDatasetTraining,
 };

@@ -2,7 +2,8 @@
  * Turns raw GpuServerSession records into real GPU switch-ons.
  *
  * - One boot can leave two records (the old and new worker container both note the same boot,
- *   with different host names). Records that start within MERGE_MS of each other are one switch-on.
+ *   with different host names). Records that start within MERGE_MS of each other are one switch-on,
+ *   unless they name different servers (in a rush several start together).
  * - A record the worker never closed (server cut off before it could write its stop time) is not
  *   "on" forever: it is on only while its heartbeat is fresh; otherwise it ended at its last
  *   heartbeat (or last update for records from before heartbeats), marked as estimated.
@@ -20,8 +21,12 @@ function switchOns(records, now = Date.now()) {
   const sorted = [...records].sort((a, b) => ms(a.startedAt) - ms(b.startedAt));
   const groups = [];
   for (const r of sorted) {
-    const last = groups[groups.length - 1];
-    if (last && ms(r.startedAt) - ms(last[0].startedAt) <= MERGE_MS) last.push(r);
+    const same = groups.find(
+      (g) =>
+        ms(r.startedAt) - ms(g[0].startedAt) <= MERGE_MS &&
+        (!r.instanceId || g.every((other) => !other.instanceId || other.instanceId === r.instanceId))
+    );
+    if (same) same.push(r);
     else groups.push([r]);
   }
 

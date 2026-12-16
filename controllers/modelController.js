@@ -765,7 +765,7 @@ const deleteModel = async (req, res) => {
 
 /**
  * GET /api/models/quota
- * How many models the caller's company may still train. GSN is not limited; customers
+ * How many models the caller may still train. GSN is not limited; each customer user may
  * keep CUSTOMER_MODEL_LIMIT trained models (linked sample models don't count) and train
  * nano / small sizes only.
  */
@@ -773,8 +773,8 @@ const getModelQuota = async (req, res) => {
   try {
     if (isGsnUser(req.user)) return res.json({ limited: false });
     const [own, pending] = await Promise.all([
-      countOwnModels(req.user.company),
-      countPendingTrainings(req.user.company),
+      countOwnModels(req.user),
+      countPendingTrainings(req.user),
     ]);
     res.json({
       limited: true,

@@ -5,7 +5,7 @@ const path = require('path');
  * What a student waiting for a GPU is told: whether AWS has no GPU free right now, when we last tried
  * and when we try next, and about how long the run takes once a GPU is found.
  *
- * The server that starts the GPU (vision-gpu-dispatch, every 2 minutes, trying all 3 Mumbai zones)
+ * The server that starts the GPU (vision-gpu-dispatch, every 2 minutes, trying Ohio, then Ireland)
  * touches this marker file each round AWS has no GPU to give, and removes it once one starts.
  */
 const NO_GPU_MARKER = path.join(process.cwd(), '.gpu-no-capacity');

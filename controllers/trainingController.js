@@ -67,16 +67,21 @@ function parseModelKeyInfo(modelKey) {
 /** Max length for optional modelVersion / display name (matches typical frontend limit). */
 const MODEL_VERSION_MAX_LENGTH = 120;
 
+/** Names already promised to trainings of this project that are still waiting or running */
+const pendingModelVersions = (company, project) =>
+  TrainingJob.distinct('requestedModelVersion', { company, project, status: { $in: ['queued', 'pending', 'running'] } });
+
 /**
- * The next free model name for a project: one past the highest existing vN, skipping any folder
- * already on disk (a deleted model, a failed run). Never "count + 1", which after a delete gave the
- * name of a model that still existed.
+ * The next free model name for a project: one past the highest existing vN (trained, or promised to
+ * a classmate's run that hasn't finished), skipping any folder already on disk (a deleted model, a
+ * failed run). Never "count + 1", which after a delete gave the name of a model that still existed.
  */
 async function nextModelVersion(company, project) {
   const existing = await Model.find({ company, project }, { modelVersion: 1 }).lean();
+  const names = [...existing.map((m) => m.modelVersion), ...(await pendingModelVersions(company, project))];
   let next = 1;
-  for (const m of existing) {
-    const num = /^v(\d+)$/i.exec(String(m.modelVersion || '').trim());
+  for (const name of names) {
+    const num = /^v(\d+)$/i.exec(String(name || '').trim());
     if (num) next = Math.max(next, Number(num[1]) + 1);
   }
   while (fs.existsSync(path.join(process.cwd(), 'models', company, project, `v${next}`))) next++;
@@ -399,11 +404,28 @@ const getDefaultHyperparameters = async (req, res) => {
 };
 
 /**
- * Block a second training start while the same company already has a live job. Other
- * companies' jobs don't block: they wait in the queue.
+ * Starts in one company go one after another (a class pressing Train at the same moment), so two
+ * runs can never be given the same model name and a double click can't start two runs.
+ */
+const startsInProgress = new Map();
+async function oneStartAtATime(company, start) {
+  const before = startsInProgress.get(company) || Promise.resolve();
+  const mine = before.then(start, start);
+  const settled = mine.catch(() => undefined);
+  startsInProgress.set(company, settled);
+  try {
+    return await mine;
+  } finally {
+    if (startsInProgress.get(company) === settled) startsInProgress.delete(company);
+  }
+}
+
+/**
+ * Block a second training start while the same person already has a live job. Everyone else's
+ * jobs, in the same company or another, don't block: they train alongside or wait in the queue.
  * Returns true if a 409 was already sent.
  */
-async function respondIfTrainingBusy(res, company) {
+async function respondIfTrainingBusy(res, company, userId) {
   try {
     const [active, waiting, delayed] = await Promise.all([
       trainingQueue.getActive(),
@@ -414,26 +436,21 @@ async function respondIfTrainingBusy(res, company) {
     // A run cancelled (or ended) while it waited can still sit in the queue: it no longer counts, and
     // a waiting one is taken out so it doesn't keep a GPU server starting for nothing
     if (busy.length > 0) {
-      const ended = new Set(
-        (
-          await TrainingJob.find({
-            jobId: { $in: busy.map((j) => j?.data?.jobId).filter(Boolean) },
-            status: { $in: ['cancelled', 'failed', 'completed'] },
-          })
-            .select('jobId')
-            .lean()
-        ).map((t) => t.jobId)
-      );
+      const runs = await TrainingJob.find({ jobId: { $in: busy.map((j) => j?.data?.jobId).filter(Boolean) } })
+        .select('jobId status startedBy')
+        .lean();
+      const ended = new Set(runs.filter((t) => ['cancelled', 'failed', 'completed'].includes(t.status)).map((t) => t.jobId));
+      const mine = new Set(runs.filter((t) => t.startedBy?.userId === String(userId)).map((t) => t.jobId));
       for (const j of busy) {
         if (ended.has(j?.data?.jobId) && !active.includes(j)) await j.remove().catch(() => undefined);
       }
-      busy = busy.filter((j) => !ended.has(j?.data?.jobId));
+      busy = busy.filter((j) => mine.has(j?.data?.jobId) && !ended.has(j?.data?.jobId));
     }
     if (busy.length > 0) {
       const existingJobId = busy[0]?.data?.jobId || null;
       res.status(409).json({
         error:
-          'A training job is already running or queued on this server. Cancel it before starting another.',
+          'Your last training is still running or waiting. Cancel it or let it finish before starting another.',
         existingJobId,
         existingStatus: 'queued_or_running'
       });
@@ -443,10 +460,10 @@ async function respondIfTrainingBusy(res, company) {
     console.warn('[training] Could not inspect queue:', err.message);
   }
 
-  const live = await trainingService.findLiveTrainingJob(company);
+  const live = await trainingService.findLiveTrainingJob(company, userId);
   if (live) {
     res.status(409).json({
-      error: `A training job is already ${live.status} (${live.jobId}). Cancel it before starting another.`,
+      error: `Your last training is still ${live.status === 'queued' ? 'waiting' : 'running'}. Cancel it or let it finish before starting another.`,
       existingJobId: live.jobId,
       existingStatus: live.status
     });
@@ -642,7 +659,7 @@ const startTraining = async (req, res) => {
       );
     }
 
-    // Customers: nano/small only, limited number of models per company
+    // Customers: nano/small only, limited number of models per person
     const customerBlock = await checkCustomerTraining(req.user, {
       modelType: finalModelType,
       modelSize: normalizedModelSize,
@@ -689,7 +706,7 @@ const startTraining = async (req, res) => {
       })
         .select('_id modelVersion')
         .lean();
-      if (duplicate) {
+      if (duplicate || (await pendingModelVersions(dataset.company, dataset.project)).includes(requestedModelVersion)) {
         return res.status(409).json({
           error:
             'A model with this modelVersion already exists for this organisation and project. Choose a different name.',
@@ -698,7 +715,7 @@ const startTraining = async (req, res) => {
       }
     }
 
-    if (await respondIfTrainingBusy(res, dataset.company)) {
+    if (await respondIfTrainingBusy(res, dataset.company, req.user.id)) {
       return;
     }
 
@@ -895,8 +912,10 @@ const getTrainingStatus = async (req, res) => {
  */
 const getActiveTraining = async (req, res) => {
   try {
-    // Several companies can train at once: look for this user's own company's job
-    const live = await trainingService.findLiveTrainingJob(canAccessAllWorkspaces(req.user) ? null : req.user.company);
+    // Many people can train at once, also in one company: look for this user's own job
+    const live = canAccessAllWorkspaces(req.user)
+      ? await trainingService.findLiveTrainingJob(null)
+      : await trainingService.findLiveTrainingJob(req.user.company, req.user.id);
     if (!live) {
       return res.status(200).json({ jobId: null });
     }
@@ -1082,9 +1101,17 @@ const retryTraining = async (req, res) => {
       return res.status(customerBlock.status).json({ error: customerBlock.message, message: customerBlock.message });
     }
 
-    if (await respondIfTrainingBusy(res, originalJob.company)) {
+    if (await respondIfTrainingBusy(res, originalJob.company, req.user.id)) {
       return;
     }
+
+    // Same name as before, unless another run has been given it since
+    const wanted = originalJob.requestedModelVersion || null;
+    const taken =
+      !wanted ||
+      (await Model.exists({ company: originalJob.company, project: originalJob.project, modelVersion: wanted })) ||
+      (await pendingModelVersions(originalJob.company, originalJob.project)).includes(wanted);
+    const retryModelVersion = taken ? await nextModelVersion(originalJob.company, originalJob.project) : wanted;
 
     // Create new job with same parameters
     const newJobId = trainingService.generateJobId();
@@ -1096,7 +1123,7 @@ const retryTraining = async (req, res) => {
       project: originalJob.project,
       modelType: originalJob.modelType,
       modelSize: originalJob.modelSize || 'n',
-      requestedModelVersion: originalJob.requestedModelVersion || null,
+      requestedModelVersion: retryModelVersion,
       augmentationPreset: originalJob.augmentationPreset || 'none',
       status: 'queued',
       hyperparameters: originalJob.hyperparameters
@@ -1112,7 +1139,7 @@ const retryTraining = async (req, res) => {
       project: originalJob.project,
       modelType: originalJob.modelType,
       modelSize: originalJob.modelSize || 'n',
-      requestedModelVersion: originalJob.requestedModelVersion || null,
+      requestedModelVersion: retryModelVersion,
       augmentationPreset: originalJob.augmentationPreset || 'none',
       hyperparameters: originalJob.hyperparameters
     }, {
@@ -1140,10 +1167,10 @@ const retryTraining = async (req, res) => {
 module.exports = {
   getAvailableBaseModels,
   getDefaultHyperparameters,
-  startTraining,
+  startTraining: (req, res) => oneStartAtATime(req.user?.company, () => startTraining(req, res)),
   getActiveTraining,
   getTrainingStatus,
   getTrainingLogs,
   cancelTraining,
-  retryTraining
+  retryTraining: (req, res) => oneStartAtATime(req.user?.company, () => retryTraining(req, res)),
 };

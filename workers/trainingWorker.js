@@ -26,6 +26,18 @@ const { getGpuPlacement } = require('../utils/gpuPlacement');
 
 // Docker's --gpus flag sets NVIDIA_VISIBLE_DEVICES: this worker runs on the GPU server
 const ON_GPU_SERVER = !!process.env.NVIDIA_VISIBLE_DEVICES;
+// How many trainings run side by side here: several small ones share one GPU server (tested on
+// g4dn.xlarge, see utils/trainingSlots.js); one at a time anywhere else
+const { SlotGate, trainingWeight, slotsFor } = require('../utils/trainingSlots');
+const TRAINING_SLOTS = slotsFor(process.env.TRAINING_SLOTS, ON_GPU_SERVER);
+const slotGate = new SlotGate(TRAINING_SLOTS);
+// The GPU server's idle check reads this: how many trainings this server holds right now
+const ACTIVE_FILE = path.join(os.tmpdir(), 'vision-active-trainings');
+let activeTrainings = 0;
+const noteActive = (change) => {
+  activeTrainings = Math.max(0, activeTrainings + change);
+  if (ON_GPU_SERVER) fs.writeFileSync(ACTIVE_FILE, String(activeTrainings));
+};
 let gpuSessionId = null;
 // Region / zone of this GPU server (null off EC2), noted on its on-time record and on each training
 let gpuPlacement = null;
@@ -35,6 +47,9 @@ let gpuPlacement = null;
 const redisConfig = require('../queue').getRedisConfig();
     const trainingQueue = new Bull('train-model', {
       redis: redisConfig,
+      // Several trainings keep the processor busy: a slow moment must not make Bull think this
+      // worker died and hand a running training to another server (its default is 30 seconds)
+      settings: { lockDuration: 120000, lockRenewTime: 30000, stalledInterval: 60000 },
     });
 
 
@@ -397,24 +412,23 @@ async function downloadBaseModelForJob({ jobId, modelType = 'YOLO', modelSize, m
  * @returns {Promise<string>} Path to generated config file
  */
 /**
- * A GPU outside Mumbai reads the photos over the network from the Mumbai server, a few photos a
- * second, and YOLO reads them again every epoch: a 50-epoch run took far longer than in Mumbai.
- * There, the dataset is copied once to the GPU's own disk (many files at a time) and trained from
- * the copy. TRAIN_LOCAL_COPY=1 forces it on, =0 off.
+ * On a GPU server the dataset is copied once to its own disk (many files at a time) and trained
+ * from the copy. Two people can then train on the same dataset at once without rewriting each
+ * other's data.yaml and label cache, and a GPU outside Mumbai doesn't read every photo over the
+ * network again each epoch. TRAIN_LOCAL_COPY=1 forces it on, =0 off.
  */
 const LOCAL_DATASET_ROOT = path.join(os.tmpdir(), 'vision-train-datasets');
-const HOME_REGION = 'ap-south-1';
 
 function shouldCopyDatasetLocally() {
   if (process.env.TRAIN_LOCAL_COPY === '1') return true;
   if (process.env.TRAIN_LOCAL_COPY === '0') return false;
-  return ON_GPU_SERVER && !!gpuPlacement?.region && gpuPlacement.region !== HOME_REGION;
+  return ON_GPU_SERVER;
 }
 
 async function copyDatasetLocally(sourceRoot, jobId) {
-  // Only one training runs at a time: earlier copies can go
-  await fsPromises.rm(LOCAL_DATASET_ROOT, { recursive: true, force: true });
+  // Each training has a folder of its own (removed when it ends), as others may be running
   const targetRoot = path.join(LOCAL_DATASET_ROOT, String(jobId));
+  await fsPromises.rm(targetRoot, { recursive: true, force: true });
   const started = Date.now();
 
   const files = [];
@@ -951,8 +965,10 @@ const processTrainingJob = async (job) => {
           localDatasetPath = null;
         }
       }
+      // Next to other trainings: one photo loader each, or four runs use up the server's memory
+      const alone = trainingWeight(job.data, TRAINING_SLOTS) >= TRAINING_SLOTS;
       await generateTrainingConfig(
-        hyperparameters,
+        alone ? hyperparameters : { ...hyperparameters, workers: 1 },
         localDatasetPath || datasetPath,
         configPath,
         modelType,
@@ -1220,7 +1236,11 @@ const processTrainingJob = async (job) => {
     if (localDatasetPath) {
       try {
         const localYaml = await fsPromises.readFile(path.join(localDatasetPath, 'data.yaml'), 'utf8');
-        await fsPromises.writeFile(path.join(datasetPath, 'data.yaml'), localYaml.replace(/^path:.*$/m, `path: ${datasetPath}`), 'utf8');
+        // Written aside and swapped in, so another training copying this dataset never reads half a file
+        const yamlTarget = path.join(datasetPath, 'data.yaml');
+        const yamlDraft = `${yamlTarget}.${jobId}.tmp`;
+        await fsPromises.writeFile(yamlDraft, localYaml.replace(/^path:.*$/m, `path: ${datasetPath}`), 'utf8');
+        await fsPromises.rename(yamlDraft, yamlTarget);
       } catch (err) {
         console.warn(`⚠️ Could not copy data.yaml back from this GPU: ${err.message}`);
       }
@@ -1612,9 +1632,9 @@ const startWorker = async () => {
         : {};
       if (gpuPlacement) console.log(`[GPU-SESSION] running in ${gpuPlacement.zone} (${gpuPlacement.instanceType}, ${gpuPlacement.instanceId})`);
       // A restart of the worker on the same boot (even in a new container, with a new host name)
-      // reuses that boot's record: there is only one GPU server at a time
+      // reuses that boot's record; another GPU server started at the same moment keeps its own
       const session = await GpuServerSession.findOneAndUpdate(
-        { startedAt: { $gte: new Date(bootedAt.getTime() - 60000), $lte: new Date(bootedAt.getTime() + 60000) } },
+        { ...(placement.instanceId ? { instanceId: placement.instanceId } : {}), startedAt: { $gte: new Date(bootedAt.getTime() - 60000), $lte: new Date(bootedAt.getTime() + 60000) } },
         { $setOnInsert: { startedAt: bootedAt }, $set: { host, stoppedAt: null, lastSeenAt: new Date(), ...placement } },
         { upsert: true, new: true, sort: { startedAt: 1 } }
       ).catch((e) => console.warn('[GPU-SESSION] could not record:', e.message));
@@ -1627,12 +1647,25 @@ const startWorker = async () => {
       }
     }
 
-    // ✅ Process jobs from queue (concurrency 1). processTrainingJob now awaits Python,
-    // so the next job cannot start until the GPU is free.
-    trainingQueue.process(1, async (job) => {
-      await processTrainingJob(job);
+    // Copies left by a run that was cut off: nothing is running yet, so they can all go
+    await fsPromises.rm(LOCAL_DATASET_ROOT, { recursive: true, force: true }).catch(() => {});
+    noteActive(0);
+
+    // Up to TRAINING_SLOTS jobs at once. processTrainingJob awaits Python, so a slot is free only
+    // when its training ended. A training with heavy settings takes more than one slot and waits
+    // here (still shown as queued) until enough are free.
+    trainingQueue.process(TRAINING_SLOTS, async (job) => {
+      noteActive(1);
+      const weight = trainingWeight(job.data, TRAINING_SLOTS);
+      const release = await slotGate.acquire(weight);
+      console.log(`🎛️ Training ${job.data.jobId} takes ${weight} of ${TRAINING_SLOTS} slots`);
+      try {
+        await processTrainingJob(job);
+      } finally {
+        release();
+        noteActive(-1);
+      }
     });
-    
 
     console.log('✅ Training worker started. Waiting for jobs...');
 

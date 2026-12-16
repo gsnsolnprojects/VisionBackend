@@ -19,7 +19,7 @@ const {
   bboxToPolygon
 } = require('../utils/yoloConverter');
 const { splitDatasetByGroup } = require('../utils/splitDataset');
-const { isGsnUser, countPendingTrainings } = require('../middleware/customerAccessMiddleware');
+const { isGsnUser, isDatasetTraining } = require('../middleware/customerAccessMiddleware');
 const { COPY_NAME, removeCopies } = require('../services/datasetCopies');
 
 /**
@@ -1256,8 +1256,8 @@ const convertAnnotationsToYOLO = async (req, res) => {
     }
 
     // This moves photos between train/val/test, so not under a customer's training that reads them
-    if (!isGsnUser(req.user) && (await countPendingTrainings(dataset.company)) > 0) {
-      return sendError(res, 409, 'Training running', 'A training is running. Save again when it finishes.');
+    if (!isGsnUser(req.user) && (await isDatasetTraining(dataset))) {
+      return sendError(res, 409, 'Training running', 'A training is using this dataset. Save again when it finishes.');
     }
 
     // A customer's extra photos were made from the labels as they were: nothing changed, nothing to

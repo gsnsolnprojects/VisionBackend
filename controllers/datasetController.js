@@ -20,7 +20,7 @@ const { buildWorkspaceFilter, validateWorkspaceAccess, canAccessAllWorkspaces } 
 const {
   isGsnUser,
   countLabelledPhotos,
-  countPendingTrainings,
+  isDatasetTraining,
   CUSTOMER_MIN_LABELLED,
   CUSTOMER_AUGMENT_MAX,
 } = require('../middleware/customerAccessMiddleware');
@@ -1658,8 +1658,8 @@ const deleteDataset = async (req, res) => {
 
     // Customers: not under a running training, and extra photos made from this dataset go with it
     const customer = !isGsnUser(req.user);
-    if (customer && (await countPendingTrainings(dataset.company)) > 0) {
-      const message = 'A training is running. Delete this dataset when it finishes.';
+    if (customer && (await isDatasetTraining(dataset))) {
+      const message = 'A training is using this dataset. Delete it when that finishes.';
       return res.status(409).json({ error: message, message });
     }
     const extras = customer && !dataset.isAugmented
@@ -3622,8 +3622,8 @@ const deleteDatasetFile = async (req, res) => {
       return res.status(404).json({ error: 'Not Found', message: 'File not found in this dataset' });
     }
 
-    if (!isGsnUser(req.user) && (await countPendingTrainings(dataset.company)) > 0) {
-      const message = 'A training is running. Delete photos when it finishes.';
+    if (!isGsnUser(req.user) && (await isDatasetTraining(dataset))) {
+      const message = 'A training is using this dataset. Delete photos when it finishes.';
       return res.status(409).json({ error: message, message });
     }
 

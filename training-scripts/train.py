@@ -400,6 +400,22 @@ def update_data_yaml(data_yaml_path, dataset_path, task='detect'):
     return num_classes, preserved_names
 
 
+# Photos kept in memory while training, at most this much per run: four runs share one GPU server
+MAX_PHOTO_CACHE_BYTES = 350 * 1024 * 1024
+
+
+def photos_fit_in_memory(dataset_path, imgsz):
+    """
+    Small datasets are opened once and kept in memory at training size. Otherwise every photo is
+    opened again each epoch, which is what trainings sharing one server's processor wait for.
+    """
+    photos = 0
+    for split in ('train', 'val'):
+        for _root, _dirs, files in os.walk(os.path.join(dataset_path, 'images', split)):
+            photos += sum(f.lower().endswith(('.jpg', '.jpeg', '.png', '.bmp', '.webp', '.tif', '.tiff')) for f in files)
+    return 0 < photos * imgsz * imgsz * 3 <= MAX_PHOTO_CACHE_BYTES
+
+
 def train_yolo(config):
     """Train YOLO model with given configuration."""
     try:
@@ -477,6 +493,7 @@ def train_yolo(config):
             # 'auto' picks its own optimizer and learning rate, ignoring lr0
             'optimizer': config.get('optimizer', 'auto'),
             'workers': workers,
+            'cache': 'ram' if device != 'cpu' and photos_fit_in_memory(dataset_path, imgsz) else False,
             'project': project,
             'name': name,
             'exist_ok': exist_ok,

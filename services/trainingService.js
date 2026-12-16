@@ -267,10 +267,11 @@ function canRetryJob(status) {
  */
 const LIVE_TRAINING_WINDOW_MS = 10 * 60 * 1000;
 
-async function findLiveTrainingJob(company) {
+async function findLiveTrainingJob(company, userId) {
   const cutoff = new Date(Date.now() - LIVE_TRAINING_WINDOW_MS);
   return TrainingJob.findOne({
     ...(company ? { company } : {}),
+    ...(userId ? { 'startedBy.userId': String(userId) } : {}),
     status: { $in: ['queued', 'running'] },
     $or: [
       { createdAt: { $gte: cutoff } },
