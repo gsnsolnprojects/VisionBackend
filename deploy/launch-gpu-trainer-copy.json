@@ -1,0 +1,98 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "LaunchCopyFromTheSavedImage",
+      "Effect": "Allow",
+      "Action": "ec2:RunInstances",
+      "Resource": [
+        "arn:aws:ec2:us-east-2::image/ami-05cfcb7d19a5d3ca3",
+        "arn:aws:ec2:eu-west-1::image/ami-0679d4b16da99ae64",
+        "arn:aws:ec2:ap-south-1::image/ami-00b0509257986d164",
+        "arn:aws:ec2:ap-south-1::image/ami-053645d8c5e14ca0d",
+        "arn:aws:ec2:us-east-2::image/ami-0ba55e60c8327513a",
+        "arn:aws:ec2:eu-west-1::image/ami-0ac3319288c349f9c",
+        "arn:aws:ec2:us-east-2::image/ami-057ac9f5142c18cf1",
+        "arn:aws:ec2:eu-west-1::image/ami-06f6adaf6cfeb016e",
+        "arn:aws:ec2:ap-south-1:191926569224:subnet/subnet-0302b6f0631e3ea43",
+        "arn:aws:ec2:ap-south-1:191926569224:subnet/subnet-08df76b64edb7d0ea",
+        "arn:aws:ec2:us-east-2:191926569224:subnet/subnet-0c9999b390b009f52",
+        "arn:aws:ec2:us-east-2:191926569224:subnet/subnet-0a346f10a36e3d824",
+        "arn:aws:ec2:us-east-2:191926569224:subnet/subnet-0b5586265edd20d10",
+        "arn:aws:ec2:eu-west-1:191926569224:subnet/subnet-02ad83adc0ada1af4",
+        "arn:aws:ec2:eu-west-1:191926569224:subnet/subnet-0f8da818579979332",
+        "arn:aws:ec2:eu-west-1:191926569224:subnet/subnet-0b7b7bae3b5caa159",
+        "arn:aws:ec2:ap-south-1:191926569224:security-group/sg-017f86bf7c0afd2b4",
+        "arn:aws:ec2:us-east-2:191926569224:security-group/sg-0da085a9552d8e01f",
+        "arn:aws:ec2:eu-west-1:191926569224:security-group/sg-0a4fefc3eb97bd9d5",
+        "arn:aws:ec2:ap-south-1:191926569224:network-interface/*",
+        "arn:aws:ec2:us-east-2:191926569224:network-interface/*",
+        "arn:aws:ec2:eu-west-1:191926569224:network-interface/*",
+        "arn:aws:ec2:ap-south-1:191926569224:volume/*",
+        "arn:aws:ec2:us-east-2:191926569224:volume/*",
+        "arn:aws:ec2:eu-west-1:191926569224:volume/*"
+      ]
+    },
+    {
+      "Sid": "LaunchOnlyAGpuCopy",
+      "Effect": "Allow",
+      "Action": "ec2:RunInstances",
+      "Resource": [
+        "arn:aws:ec2:ap-south-1:191926569224:instance/*",
+        "arn:aws:ec2:us-east-2:191926569224:instance/*",
+        "arn:aws:ec2:eu-west-1:191926569224:instance/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/Copy": "yes",
+          "aws:RequestTag/Name": "vision-gpu-trainer",
+          "ec2:InstanceType": "g4dn.xlarge"
+        }
+      }
+    },
+    {
+      "Sid": "TagTheCopyAtLaunch",
+      "Effect": "Allow",
+      "Action": "ec2:CreateTags",
+      "Resource": [
+        "arn:aws:ec2:ap-south-1:191926569224:instance/*",
+        "arn:aws:ec2:us-east-2:191926569224:instance/*",
+        "arn:aws:ec2:eu-west-1:191926569224:instance/*",
+        "arn:aws:ec2:ap-south-1:191926569224:volume/*",
+        "arn:aws:ec2:us-east-2:191926569224:volume/*",
+        "arn:aws:ec2:eu-west-1:191926569224:volume/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "ec2:CreateAction": "RunInstances"
+        }
+      }
+    },
+    {
+      "Sid": "GiveTheCopyTheSameRole",
+      "Effect": "Allow",
+      "Action": "iam:PassRole",
+      "Resource": "arn:aws:iam::191926569224:role/vision-api-ec2",
+      "Condition": {
+        "StringEquals": {
+          "iam:PassedToService": "ec2.amazonaws.com"
+        }
+      }
+    },
+    {
+      "Sid": "DeleteOnlyCopies",
+      "Effect": "Allow",
+      "Action": "ec2:TerminateInstances",
+      "Resource": [
+        "arn:aws:ec2:ap-south-1:191926569224:instance/*",
+        "arn:aws:ec2:us-east-2:191926569224:instance/*",
+        "arn:aws:ec2:eu-west-1:191926569224:instance/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/Copy": "yes"
+        }
+      }
+    }
+  ]
+}
