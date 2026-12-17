@@ -94,11 +94,11 @@ function fail(res, err) {
 
 const wrap = (fn) => (req, res) => Promise.resolve(fn(req, res)).catch((err) => fail(res, err));
 
-function limiter({ windowMinutes, max, byEmail = false, message }) {
+function limiter({ windowMinutes, max, byEmail = false, message, code = 'over_request_rate_limit', headers = true }) {
   return rateLimit({
     windowMs: windowMinutes * 60 * 1000,
     limit: max,
-    standardHeaders: 'draft-7',
+    standardHeaders: headers ? 'draft-7' : false,
     legacyHeaders: false,
     keyGenerator: (req) => (byEmail ? `${req.ip}|${auth.normalizeEmail(req.body?.email)}` : req.ip),
     handler: (req, res, next, options) => {
@@ -106,17 +106,35 @@ function limiter({ windowMinutes, max, byEmail = false, message }) {
       res.status(429).json({
         error: message || `Too many attempts. Please wait ${retry} seconds and try again.`,
         message: message || `Too many attempts. Please wait ${retry} seconds and try again.`,
-        code: 'over_request_rate_limit',
+        code,
       });
     },
   });
 }
 
 const loginLimiter = limiter({ windowMinutes: 15, max: 10, byEmail: true });
-const signupLimiter = limiter({ windowMinutes: 60, max: 10 });
+
+/**
+ * Limits per internet address that a class on one Wi-Fi has to share: a short burst big enough for
+ * everyone joining together, plus a daily cap. The caps equal what the older, tighter limits added
+ * up to over a day (10 an hour = 240, 30 per 15 min = 2880), so a bot gains nothing per day.
+ * Requests the burst limit refuses don't count towards the day.
+ */
+const classLimiter = ({ windowMinutes, max, perDay }) => [
+  limiter({ windowMinutes, max }),
+  limiter({
+    windowMinutes: 24 * 60,
+    max: perDay,
+    headers: false,
+    code: 'over_daily_limit',
+    message: 'Too many attempts from this network today. Please use another network, or try again tomorrow.',
+  }),
+];
+const signupLimiter = classLimiter({ windowMinutes: 60, max: 100, perDay: 240 });
 const emailLinkLimiter = limiter({ windowMinutes: 60, max: 10, byEmail: true });
-const checkLimiter = limiter({ windowMinutes: 15, max: 30 });
-const tokenLimiter = limiter({ windowMinutes: 15, max: 30 });
+const checkLimiter = classLimiter({ windowMinutes: 15, max: 300, perDay: 2880 });
+const tokenLimiter = classLimiter({ windowMinutes: 15, max: 300, perDay: 2880 }); // email links
+const googleLimiter = classLimiter({ windowMinutes: 15, max: 300, perDay: 2880 });
 // Every page load renews the session, and a class shares one address: the real limit is per
 // account (authService.refreshSession). This one only stops a flood from a single address.
 const refreshFloodLimiter = limiter({ windowMinutes: 15, max: 3000 });
@@ -367,7 +385,7 @@ function googleClient(req) {
   return new OAuth2Client(process.env.GOOGLE_CLIENT_ID, process.env.GOOGLE_CLIENT_SECRET, redirectUri);
 }
 
-router.get('/google', limiter({ windowMinutes: 15, max: 30 }), (req, res) => {
+router.get('/google', googleLimiter, (req, res) => {
   if (!process.env.GOOGLE_CLIENT_ID || !process.env.GOOGLE_CLIENT_SECRET) {
     return res.status(503).send('Google sign-in is not configured.');
   }
@@ -450,4 +468,5 @@ router.get('/google/callback', async (req, res) => {
 });
 
 module.exports = router;
+module.exports.classLimiter = classLimiter;
 module.exports._test = { safeRedirect, appUrl };

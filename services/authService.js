@@ -11,6 +11,7 @@
  */
 const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
+const passwordHasher = require('./passwordHasher');
 const jwt = require('jsonwebtoken');
 const db = require('../db');
 
@@ -57,7 +58,7 @@ function passwordProblem(password) {
   return null;
 }
 
-const hashPassword = (password) => bcrypt.hash(String(password), BCRYPT_COST);
+const hashPassword = (password) => passwordHasher.hash(password, BCRYPT_COST);
 const DUMMY_HASH = bcrypt.hashSync(crypto.randomBytes(16).toString('hex'), 10);
 
 // ---- Users ---------------------------------------------------------------------------------
@@ -102,8 +103,9 @@ function publicUser(user) {
  * (name, phone). Returns the new user row.
  */
 async function createUser({ email, password, metadata = {}, confirmed = false, provider = 'email' }, client) {
+  // Before taking a database connection: hashing is slow and there are only a few connections
+  const passwordHash = password ? await hashPassword(password) : null;
   const run = async (c) => {
-    const passwordHash = password ? await hashPassword(password) : null;
     const { rows } = await c.query(
       `insert into auth.users (instance_id, id, aud, role, email, encrypted_password, email_confirmed_at,
          raw_user_meta_data, raw_app_meta_data, created_at, updated_at, is_sso_user, is_anonymous)
@@ -149,7 +151,7 @@ async function checkPassword(email, password) {
   const user = await findUserByEmail(email);
   // Compare against a dummy hash when there's no user, so timing doesn't reveal which emails exist
   const hash = user?.encrypted_password || DUMMY_HASH;
-  const ok = await bcrypt.compare(String(password || ''), hash);
+  const ok = await passwordHasher.compare(password || '', hash);
   if (!user || !user.encrypted_password || !ok) {
     throw new AuthError(400, 'Invalid login credentials', 'invalid_credentials');
   }

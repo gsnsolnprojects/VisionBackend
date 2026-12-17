@@ -558,3 +558,62 @@ test('a whole class on one Wi-Fi can keep reloading without being signed out', a
   assert.equal((await students[1].call('POST', '/api/auth/refresh', undefined, wifi)).status, 200);
   console.log(`refresh: median ${times[50].toFixed(1)} ms, p95 ${times[95].toFixed(1)} ms`);
 });
+
+test('a class of 60 can sign up and confirm together on one Wi-Fi; a bot gets no more per day than before', async () => {
+  const wifi = { 'x-forwarded-for': '203.0.113.60' };
+  const run = uniq();
+  // Someone already signed in keeps using the app meanwhile
+  const other = (await newUser('Already Here')).c;
+  let busy = true;
+  const waits = [];
+  const using = (async () => {
+    while (busy) {
+      const s = performance.now();
+      assert.equal((await other.call('GET', '/api/auth/me')).status, 200);
+      waits.push(performance.now() - s);
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  })();
+  const started = performance.now();
+  await Promise.all(Array.from({ length: 60 }, async (_, i) => {
+    const email = `class_${run}_${i}@example.com`;
+    const c = client();
+    const r = await c.call('POST', '/api/auth/signup', { email, password: STRONG, data: { name: `S${i}` } }, wifi);
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    const token = lastLink(email, '/verify-email').searchParams.get('token');
+    assert.equal((await c.call('POST', '/api/auth/verify-email', { token }, wifi)).status, 200);
+  }));
+  const took = performance.now() - started;
+  busy = false;
+  await using;
+  console.log(`class: 60 joined in ${(took / 1000).toFixed(1)} s; others waited at most ${Math.max(...waits).toFixed(0)} ms`);
+
+  // A bot: bad addresses are counted too. 100 an hour, 240 a day.
+  const bot = { 'x-forwarded-for': '203.0.113.61' };
+  const burst = [];
+  for (let i = 0; i < 101; i++) burst.push((await client().call('POST', '/api/auth/signup', { email: 'bad' }, bot)).status);
+  assert.equal(burst.filter((s) => s === 400).length, 100);
+  assert.equal(burst[100], 429);
+});
+
+test('the daily cap stops a patient bot at the old daily total', async () => {
+  // Same two limits as sign-up, with a one-hour window that has already passed between bursts
+  const { classLimiter } = require('../routes/auth');
+  const app = express();
+  app.set('trust proxy', 1);
+  app.use('/x', classLimiter({ windowMinutes: 0.005, max: 100, perDay: 240 }), (req, res) => res.json({ ok: true }));
+  const s = await new Promise((r) => { const x = app.listen(0, () => r(x)); });
+  let ok = 0;
+  let last;
+  for (let round = 0; round < 5; round++) {
+    for (let i = 0; i < 100; i++) {
+      const r = await fetch(`http://127.0.0.1:${s.address().port}/x`, { headers: { 'x-forwarded-for': '203.0.113.62' } });
+      last = await r.json();
+      if (r.status === 200) ok += 1;
+    }
+    await new Promise((r) => setTimeout(r, 350));
+  }
+  s.close();
+  assert.equal(ok, 240);
+  assert.equal(last.code, 'over_daily_limit');
+});
