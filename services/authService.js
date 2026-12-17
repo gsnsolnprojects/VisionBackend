@@ -204,6 +204,28 @@ async function startSession(user, req, familyId = crypto.randomUUID()) {
 }
 
 /** Swap a refresh token for a new pair. Throws AuthError(401) when it can't be used. */
+// Session renewals are counted per account, not per internet address: a whole class on one Wi-Fi
+// shares an address. Kept in memory, so counting adds no database work.
+const REFRESH_WINDOW_MS = 15 * 60 * 1000;
+const REFRESH_MAX_PER_USER = 120;
+const refreshCounts = new Map(); // user id -> { count, resetAt }
+setInterval(() => {
+  const now = Date.now();
+  for (const [id, entry] of refreshCounts) if (entry.resetAt <= now) refreshCounts.delete(id);
+}, REFRESH_WINDOW_MS).unref();
+
+function mayRefresh(userId) {
+  const now = Date.now();
+  const entry = refreshCounts.get(userId);
+  if (!entry || entry.resetAt <= now) {
+    refreshCounts.set(userId, { count: 1, resetAt: now + REFRESH_WINDOW_MS });
+    return true;
+  }
+  if (entry.count >= REFRESH_MAX_PER_USER) return false;
+  entry.count += 1;
+  return true;
+}
+
 async function refreshSession(refreshToken, req) {
   if (!refreshToken) throw new AuthError(401, 'Not signed in', 'no_session');
   const tokenHash = sha256(refreshToken);
@@ -226,6 +248,7 @@ async function refreshSession(refreshToken, req) {
         await c.query('update auth.refresh_tokens set revoked_at = coalesce(revoked_at, now()) where family_id = $1', [row.family_id]);
         return { error: 'reused' };
       }
+      if (!mayRefresh(row.user_id)) return { error: 'limited' };
       const next = randomToken();
       const { userAgent, ip } = clientInfo(req);
       await c.query(
@@ -236,6 +259,8 @@ async function refreshSession(refreshToken, req) {
       return { userId: row.user_id, refreshToken: next };
     }
     if (new Date(row.expires_at) <= new Date()) return { error: 'expired' };
+    // Too many: the token stays valid, so the app can simply try again later
+    if (!mayRefresh(row.user_id)) return { error: 'limited' };
     const next = randomToken();
     const { userAgent, ip } = clientInfo(req);
     const { rows: inserted } = await c.query(
@@ -246,6 +271,7 @@ async function refreshSession(refreshToken, req) {
     await c.query('update auth.refresh_tokens set revoked_at = now(), replaced_by = $2 where id = $1', [row.id, inserted[0].id]);
     return { userId: row.user_id, refreshToken: next };
   });
+  if (result.error === 'limited') throw new AuthError(429, 'Too many requests. Please wait a moment.', 'over_request_rate_limit');
   if (result.error) throw new AuthError(401, 'Your session has ended. Please sign in again.', `refresh_${result.error}`);
   const user = await getUserById(result.userId);
   if (!user) throw new AuthError(401, 'Your session has ended. Please sign in again.', 'user_gone');

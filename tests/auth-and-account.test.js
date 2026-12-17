@@ -532,3 +532,29 @@ test('signed-out requests to account data are refused', async () => {
   assert.equal((await client().call('GET', '/api/account/projects')).status, 401);
   assert.equal((await client().call('POST', '/api/account/company', { companyName: 'x', adminEmail: 'y@z.com' })).status, 401);
 });
+
+test('a whole class on one Wi-Fi can keep reloading without being signed out', async () => {
+  const wifi = { 'x-forwarded-for': '203.0.113.50' };
+  const { c } = await newUser('Class Student');
+  // Signed-out visitors on the same Wi-Fi must not use up the class's allowance
+  for (let i = 0; i < 40; i++) assert.equal((await client().call('POST', '/api/auth/refresh', undefined, wifi)).status, 401);
+  const students = [c];
+  for (let i = 0; i < 4; i++) students.push((await newUser(`Student ${i}`)).c);
+  const times = [];
+  for (let reload = 0; reload < 20; reload++) {
+    for (const s of students) {
+      const t = performance.now();
+      const r = await s.call('POST', '/api/auth/refresh', undefined, wifi);
+      times.push(performance.now() - t);
+      assert.equal(r.status, 200, `reload ${reload + 1}`);
+    }
+  }
+  times.sort((a, b) => a - b);
+  // One account in a loop is still stopped, without losing its sign-in or affecting the others
+  let last;
+  for (let i = 0; i < 101; i++) last = await c.call('POST', '/api/auth/refresh', undefined, wifi);
+  assert.equal(last.status, 429);
+  assert.ok(c.cookie, 'still has its sign-in');
+  assert.equal((await students[1].call('POST', '/api/auth/refresh', undefined, wifi)).status, 200);
+  console.log(`refresh: median ${times[50].toFixed(1)} ms, p95 ${times[95].toFixed(1)} ms`);
+});

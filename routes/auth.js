@@ -117,6 +117,9 @@ const signupLimiter = limiter({ windowMinutes: 60, max: 10 });
 const emailLinkLimiter = limiter({ windowMinutes: 60, max: 10, byEmail: true });
 const checkLimiter = limiter({ windowMinutes: 15, max: 30 });
 const tokenLimiter = limiter({ windowMinutes: 15, max: 30 });
+// Every page load renews the session, and a class shares one address: the real limit is per
+// account (authService.refreshSession). This one only stops a flood from a single address.
+const refreshFloodLimiter = limiter({ windowMinutes: 15, max: 3000 });
 
 function requireEmail(value) {
   const e = auth.normalizeEmail(value);
@@ -215,12 +218,12 @@ router.post('/login', loginLimiter, wrap(async (req, res) => {
   sendSession(req, res, session);
 }));
 
-router.post('/refresh', tokenLimiter, wrap(async (req, res) => {
+router.post('/refresh', refreshFloodLimiter, wrap(async (req, res) => {
   try {
     const session = await auth.refreshSession(readRefreshToken(req), req);
     sendSession(req, res, session);
   } catch (err) {
-    if (err instanceof AuthError) clearRefreshCookie(res);
+    if (err instanceof AuthError && err.status !== 429) clearRefreshCookie(res);
     throw err;
   }
 }));
