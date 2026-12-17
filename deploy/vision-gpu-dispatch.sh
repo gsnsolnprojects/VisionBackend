@@ -17,6 +17,7 @@ MAX_SERVERS=5  # most GPU servers on at once, everywhere together: the ceiling o
 TYPE=g4dn.xlarge
 PROFILE=vision-api-ec2
 ROOT_DEVICE=/dev/xvda
+BOOT=/usr/local/bin/vision-gpu-boot.sh # run by each new server as it boots: gets it ready minutes sooner
 # Where servers are made, tried in this order: "region ami security-group subnet:zone subnet:zone ..."
 # (each needs a copy of the AMI, a VPC peered with Mumbai, where the data is, and the G-instance quota)
 PLACES=(
@@ -59,9 +60,12 @@ on_in() { # region
 }
 # Start a copy from the AMI in one subnet; prints the instance id, or AWS's error
 launch_copy() { # region ami sg subnet
+  local boot=()
+  [ -f "$BOOT" ] && boot=(--user-data "file://$BOOT")
   aws ec2 --region "$1" run-instances --image-id "$2" --instance-type "$TYPE" --subnet-id "$4" \
     --security-group-ids "$3" --iam-instance-profile Name="$PROFILE" \
     --instance-initiated-shutdown-behavior terminate \
+    ${boot[@]+"${boot[@]}"} \
     --metadata-options HttpTokens=required,HttpPutResponseHopLimit=2,HttpEndpoint=enabled \
     --block-device-mappings "[{\"DeviceName\":\"$ROOT_DEVICE\",\"Ebs\":{\"DeleteOnTermination\":true}}]" \
     --tag-specifications 'ResourceType=instance,Tags=[{Key=Name,Value=vision-gpu-trainer},{Key=Copy,Value=yes}]' \
