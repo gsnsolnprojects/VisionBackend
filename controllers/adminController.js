@@ -1,4 +1,5 @@
 const path = require('path');
+const crypto = require('crypto');
 const fs = require('fs').promises;
 const Dataset = require('../models/Dataset');
 const Image = require('../models/Image');
@@ -20,7 +21,14 @@ const UsageCarryover = require('../models/UsageCarryover');
 const StationRun = require('../models/StationRun');
 const StationDefect = require('../models/StationDefect');
 const db = require('../db');
-const { revokeAllSessions } = require('../services/authService');
+const {
+  revokeAllSessions,
+  normalizeEmail,
+  isValidEmail,
+  passwordProblem,
+  findUserByEmail,
+  createUser: createAccount,
+} = require('../services/authService');
 const razorpay = require('../services/razorpayService');
 const auditService = require('../services/auditService');
 const { PLANS, TRIAL } = require('../utils/plans');
@@ -37,6 +45,7 @@ const { removeLibraryEntriesForDatasets } = require('../services/sampleLibrarySe
  *
  * GET    /api/admin/overview
  * GET    /api/admin/users
+ * POST   /api/admin/users                     { name, email, phone? }
  * POST   /api/admin/users/:userId/status      { active: boolean }
  * DELETE /api/admin/users/:userId             { confirmEmail }
  * GET    /api/admin/companies
@@ -279,6 +288,85 @@ const listUsers = async (req, res) => {
   } catch (error) {
     console.error('[admin] list users failed:', error);
     res.status(500).json({ error: 'Could not load users', message: error.message });
+  }
+};
+
+// No look-alike characters (0/O, 1/l/I): the password is often read out or typed from a phone
+const PASSWORD_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
+
+/** Random password like "Kp7m-Xq4r-9TwZ" that passes the normal sign-up rule */
+function generatePassword() {
+  let password;
+  do {
+    const chars = Array.from({ length: 12 }, () => PASSWORD_CHARS[crypto.randomInt(PASSWORD_CHARS.length)]).join('');
+    password = chars.match(/.{4}/g).join('-');
+  } while (passwordProblem(password));
+  return password;
+}
+
+/** "98765 43210" -> "+919876543210" (how sign-up saves it); null when it isn't a phone number */
+function normalizePhone(value) {
+  let phone = String(value).replace(/[\s().-]/g, '');
+  if (/^\d{10}$/.test(phone)) phone = `+91${phone}`;
+  else if (/^91\d{10}$/.test(phone)) phone = `+${phone}`;
+  return /^\+\d{8,15}$/.test(phone) ? phone : null;
+}
+
+/**
+ * POST /api/admin/users  { name, email, phone? }
+ * Creates a login for someone else (e.g. after a demo) with the email already confirmed and no
+ * email sent. The password is only in this response: we store its hash, so it can't be shown again.
+ * From their first login everything is as for a normal sign-up (organisation, free trial).
+ */
+const createUser = async (req, res) => {
+  try {
+    const name = String(req.body?.name || '').trim();
+    const email = normalizeEmail(req.body?.email);
+    const phoneTyped = String(req.body?.phone || '').trim();
+    const phone = phoneTyped ? normalizePhone(phoneTyped) : '';
+    const invalid = (message) => res.status(400).json({ error: 'Invalid request', message });
+
+    if (!name) return invalid('Enter a name');
+    if (name.length > 120) return invalid('The name is too long');
+    if (!isValidEmail(email)) return invalid('Enter a valid email address');
+    if (phone === null) return invalid('Enter a 10-digit phone number, or start with the country code (like +44), or leave it empty');
+
+    const taken = (message) => res.status(409).json({ error: 'Already registered', message });
+    const existing = await findUserByEmail(email);
+    if (existing) {
+      return taken(
+        existing.email_confirmed_at
+          ? 'This email already has an account'
+          : 'This person already signed up but never confirmed their email. Delete that user first, then add them here'
+      );
+    }
+
+    const password = generatePassword();
+    let user;
+    try {
+      user = await db.asSystem(async (client) => {
+        const created = await createAccount({ email, password, metadata: { name, phone }, confirmed: true }, client);
+        await client.query('update public.profiles set is_verified = true where id = $1', [created.id]);
+        return created;
+      });
+    } catch (err) {
+      if (err.code === '23505') return taken('This email already has an account');
+      throw err;
+    }
+
+    auditService.logAction({
+      action: 'create',
+      resourceType: 'user',
+      resourceId: user.id,
+      details: { email, name, by: 'superadmin' }, // never the password
+      req,
+    });
+
+    res.set('Cache-Control', 'no-store');
+    res.status(201).json({ success: true, user: { id: user.id, name, email, phone: phone || null }, password });
+  } catch (error) {
+    console.error('[admin] create user failed:', error);
+    res.status(500).json({ error: 'Could not create the account', message: error.message });
   }
 };
 
@@ -866,6 +954,7 @@ const listAudit = async (req, res) => {
 module.exports = {
   getOverview,
   listUsers,
+  createUser,
   setUserStatus,
   deleteUser,
   listCompanies,
