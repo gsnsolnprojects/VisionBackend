@@ -18,6 +18,8 @@ const playgroundBadgeSchema = new mongoose.Schema(
     tier: { type: String, enum: ['bronze', 'silver', 'gold', null], default: null },
     /** The tier before the latest upgrade, so the award card can say "upgraded" */
     upgradedFrom: { type: String, enum: ['bronze', 'silver', 'gold', null], default: null },
+    /** When it last went up a tier; null if it never has (or did before this was saved) */
+    upgradedAt: { type: Date, default: null },
     /** When the student was shown it; null means its award card is still to come */
     seenAt: { type: Date, default: null },
   },
