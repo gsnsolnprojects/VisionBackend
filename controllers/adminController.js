@@ -46,6 +46,7 @@ const { removeLibraryEntriesForDatasets } = require('../services/sampleLibrarySe
  * GET    /api/admin/overview
  * GET    /api/admin/users
  * POST   /api/admin/users                     { name, email, phone? }
+ * PATCH  /api/admin/users/:userId             { name, email, phone? }
  * POST   /api/admin/users/:userId/status      { active: boolean }
  * DELETE /api/admin/users/:userId             { confirmEmail }
  * GET    /api/admin/companies
@@ -382,6 +383,117 @@ async function loadTargetUser(userId, req) {
   if (profile?.role === 'platform_admin') return { status: 403, message: 'The superadmin account is protected' };
   return { profile, authUser, email: authUser?.email || profile?.email || null };
 }
+
+/**
+ * PATCH /api/admin/users/:userId  { name, email, phone? }
+ * Corrects a user's details. A new email works for sign-in straight away (no confirmation email);
+ * the password, organisation, plan and open sessions stay as they are. Every place that finds the
+ * person by email moves with it: their organisation's admin email, join requests and the trial record.
+ */
+const updateUser = async (req, res) => {
+  try {
+    const { userId } = req.params;
+    const invalid = (message) => res.status(400).json({ error: 'Invalid request', message });
+
+    const target = await loadTargetUser(userId, req);
+    if (target.status) return res.status(target.status).json({ error: 'Not allowed', message: target.message });
+    if (!target.authUser) return invalid('This user has no login account to edit');
+
+    const name = String(req.body?.name || '').trim();
+    const email = normalizeEmail(req.body?.email);
+    const phoneTyped = String(req.body?.phone || '').trim();
+    const before = await db.one('select name, phone from public.profiles where id = $1', [userId]);
+    // A number saved earlier in another format is kept as it is unless it was edited
+    const phone = !phoneTyped || phoneTyped === before?.phone ? phoneTyped : normalizePhone(phoneTyped);
+
+    if (!name) return invalid('Enter a name');
+    if (name.length > 120) return invalid('The name is too long');
+    if (!isValidEmail(email)) return invalid('Enter a valid email address');
+    if (phone === null) return invalid('Enter a 10-digit phone number, or start with the country code (like +44), or leave it empty');
+
+    const oldEmail = normalizeEmail(target.authUser.email);
+    const emailChanged = email !== oldEmail;
+
+    const result = await db.asSystem(async (client) => {
+      if (emailChanged) {
+        // auth.users has no unique rule on email, so two edits at once must wait for each other
+        await client.query(`select pg_advisory_xact_lock(hashtext('user-email:' || $1))`, [email]);
+        const other = await findUserByEmail(email, client);
+        if (other && other.id !== userId) return { taken: true };
+      }
+
+      await client.query(
+        `update auth.users
+            set raw_user_meta_data = coalesce(raw_user_meta_data, '{}'::jsonb) || $2::jsonb, updated_at = now()
+          where id = $1`,
+        [userId, JSON.stringify({ name, phone })]
+      );
+      await client.query(
+        `insert into public.profiles (id, name, phone, email) values ($1, $2, $3, $4)
+         on conflict (id) do update set name = excluded.name, phone = excluded.phone, email = excluded.email`,
+        [userId, name, phone, email]
+      );
+      if (!emailChanged) return { companyIds: [] };
+
+      await client.query(
+        'update auth.users set email = $2, email_confirmed_at = coalesce(email_confirmed_at, now()) where id = $1',
+        [userId, email]
+      );
+      await client.query('update public.profiles set is_verified = true where id = $1', [userId]);
+      await client.query(
+        `update auth.identities
+            set identity_data = identity_data || jsonb_build_object('email', $2::text, 'email_verified', true), updated_at = now()
+          where user_id = $1 and provider = 'email'`,
+        [userId, email]
+      );
+      // Links already sent to the old address (reset password, sign-in) must stop working
+      await client.query(
+        'update auth.one_time_tokens set used_at = now() where used_at is null and (user_id = $1 or lower(email) = $2)',
+        [userId, oldEmail]
+      );
+
+      const { rows: companies } = await client.query(
+        `update public.companies
+            set admin_email = case when lower(trim(admin_email)) = $3 then $4 else admin_email end,
+                email = case when lower(trim(email)) = $3 then $4 else email end
+          where (id = $2 or created_by = $1) and (lower(trim(admin_email)) = $3 or lower(trim(email)) = $3)
+          returning id, name`,
+        [userId, target.profile?.company_id || null, oldEmail, email]
+      );
+      await client.query(
+        'update public.workspace_join_requests set admin_email = $2 where lower(admin_email) = $1 and company_name = any($3)',
+        [oldEmail, email, companies.map((c) => c.name)]
+      );
+      await client.query('update public.workspace_join_requests set requester_email = $2 where user_id = $1', [userId, email]);
+      // Trial reminders go to this address; skipped if the new one already has its own record
+      await client.query(
+        `update public.trial_claims set email = $3
+          where email = $2 and user_id = $1 and not exists (select 1 from public.trial_claims where email = $3)`,
+        [userId, oldEmail, email]
+      );
+      return { companyIds: companies.map((c) => c.id) };
+    });
+    if (result.taken) {
+      return res.status(409).json({ error: 'Already registered', message: 'Another account already uses this email' });
+    }
+
+    invalidateUserCache(userId);
+    result.companyIds.forEach((id) => invalidateCompanyCache(id));
+
+    auditService.logAction({
+      action: 'update',
+      resourceType: 'user',
+      resourceId: userId,
+      details: { change: 'edited details', email, ...(emailChanged ? { previousEmail: oldEmail } : {}), name, by: 'superadmin' },
+      req,
+    });
+
+    res.json({ success: true, emailChanged, user: { id: userId, name, email, phone: phone || null } });
+  } catch (error) {
+    console.error('[admin] update user failed:', error);
+    res.status(500).json({ error: 'Could not save the changes', message: error.message });
+  }
+};
 
 /**
  * POST /api/admin/users/:userId/status  { active: boolean }
@@ -955,6 +1067,7 @@ module.exports = {
   getOverview,
   listUsers,
   createUser,
+  updateUser,
   setUserStatus,
   deleteUser,
   listCompanies,

@@ -6,6 +6,7 @@ const {
   getOverview,
   listUsers,
   createUser,
+  updateUser,
   setUserStatus,
   deleteUser,
   listCompanies,
@@ -45,6 +46,7 @@ const { getIndustrySettings, setIndustryDifficulty } = require('../controllers/p
  * GET    /api/admin/overview
  * GET    /api/admin/users
  * POST   /api/admin/users                 (create a ready-to-use login: email already confirmed)
+ * PATCH  /api/admin/users/:userId         (correct name / email / phone)
  * POST   /api/admin/users/:userId/status
  * DELETE /api/admin/users/:userId
  * GET    /api/admin/companies
@@ -68,6 +70,7 @@ router.use(authenticateToken, requireSuperadmin);
 router.get('/overview', getOverview);
 router.get('/users', listUsers);
 router.post('/users', createUser);
+router.patch('/users/:userId', updateUser);
 router.post('/users/:userId/status', setUserStatus);
 router.delete('/users/:userId', deleteUser);
 router.get('/companies', listCompanies);
