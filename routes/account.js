@@ -10,6 +10,7 @@
  * Organisation   GET/PATCH /company, GET /company-exists?name=, POST /company
  * Members        GET /members, PATCH /members/:id
  * Invites        GET /invites/latest, POST /invites
+ * Class code     GET/POST/PATCH /class-code (organisation admin)
  * Projects       GET /projects, GET /projects/:id, POST /projects, PATCH /projects/:id,
  *                DELETE /projects/:id, DELETE /projects?name=
  * Join requests  GET /join-requests/mine, POST /join-requests, GET /join-requests/incoming,
@@ -23,6 +24,10 @@ const { revokeAllSessions } = require('../services/authService');
 const { invalidateUserCache, invalidateCompanyCache } = require('../middleware/authMiddleware');
 const { startTrialIfEligible, sendTrialStartedEmail } = require('../services/trialService');
 const { TRIAL_ENDED_MESSAGE } = require('../middleware/planAccessMiddleware');
+const { normalizeRole } = require('../utils/permissions');
+const { isPrivateUser } = require('../middleware/projectScopeMiddleware');
+const { isGsnUser } = require('../middleware/customerAccessMiddleware');
+const { ClassCodeError, getClassCode, createClassCode, setClassCodeActive } = require('../services/classCodeService');
 
 const router = express.Router();
 
@@ -42,6 +47,9 @@ class HttpError extends Error {
 function sendError(res, err) {
   if (err instanceof HttpError) {
     return res.status(err.status).json({ error: err.message, message: err.message, ...err.extra });
+  }
+  if (err instanceof ClassCodeError) {
+    return res.status(err.status).json({ error: err.message, message: err.message, code: err.code });
   }
   if (err?.code === 'P0001' || err?.code === '23514') {
     return res.status(400).json({ error: err.message, message: err.message, code: err.code });
@@ -176,8 +184,9 @@ router.get('/members', route(async (req, res) => {
   const { rows } = await db.asUser(me(req), (c) =>
     c.query(
       `select id, name, email, phone, created_at, company_id, role, is_active
-         from public.profiles where company_id = $1 order by created_at desc`,
-      [req.user.company_id]
+         from public.profiles where company_id = $1 and ($2::uuid is null or id = $2) order by created_at desc`,
+      // A class: a user doesn't get their classmates' emails and phone numbers
+      [req.user.company_id, isPrivateUser(req.user) ? req.user.id : null]
     )
   );
   res.json({ members: rows });
@@ -188,7 +197,7 @@ router.patch('/members/:id', route(async (req, res) => {
   const id = requireUuid(req.params.id, 'Member');
   const fields = {};
   if (typeof req.body?.is_active === 'boolean') fields.is_active = req.body.is_active;
-  if (typeof req.body?.role === 'string') fields.role = text(req.body.role, 40);
+  if (typeof req.body?.role === 'string') fields.role = normalizeRole(text(req.body.role, 40));
   const cols = Object.keys(fields);
   if (!cols.length) throw new HttpError(400, 'Nothing to update');
   const sets = cols.map((c, i) => `${db.ident(c)} = $${i + 2}`).join(', ');
@@ -260,6 +269,33 @@ router.post('/invites', route(async (req, res) => {
   res.json({ success: true, inviteId: invite.id, inviteLink });
 }));
 
+// ---- Class code -----------------------------------------------------------------------------
+
+function requireOrganisationAdmin(req) {
+  if (!req.user.company_id || !ADMIN_ROLES.includes(req.user.role)) {
+    throw new HttpError(403, 'Only the organisation admin can manage the class code.');
+  }
+  // GSN's team shares its projects, so nobody joins it with a code
+  if (isGsnUser(req.user)) throw new HttpError(403, 'The GSN organisation has no class code.');
+}
+
+router.get('/class-code', route(async (req, res) => {
+  requireOrganisationAdmin(req);
+  res.json(await getClassCode(req.user.company_id));
+}));
+
+/** Make the code, or replace it with a new one */
+router.post('/class-code', route(async (req, res) => {
+  requireOrganisationAdmin(req);
+  res.json(await createClassCode({ companyId: req.user.company_id, companyName: req.user.company, userId: req.user.id }));
+}));
+
+router.patch('/class-code', route(async (req, res) => {
+  requireOrganisationAdmin(req);
+  if (typeof req.body?.active !== 'boolean') throw new HttpError(400, '"active" must be true or false');
+  res.json(await setClassCodeActive(req.user.company_id, req.body.active));
+}));
+
 // ---- Projects -------------------------------------------------------------------------------
 
 router.get('/projects', route(async (req, res) => {
@@ -274,6 +310,11 @@ router.get('/projects', route(async (req, res) => {
   if (req.query.name) {
     params.push(String(req.query.name));
     where += ` and name = $${params.length}`;
+  }
+  // An admin looks at the users' projects in My Students, not among their own
+  if (req.user.role === 'workspace_admin' && !isGsnUser(req.user)) {
+    where += ` and not exists (select 1 from public.profiles m
+                 where m.id = projects.created_by and m.company_id = projects.company_id and m.role = 'user')`;
   }
   const order = req.query.order === 'name' ? 'name asc' : 'created_at desc';
   const { rows } = await db.asUser(me(req), (c) => c.query(`select * from public.projects where ${where} order by ${order}`, params));
@@ -306,7 +347,7 @@ router.post('/projects', route(async (req, res) => {
   const { rows } = await db.asUser(me(req), (c) =>
     c.query(
       `insert into public.projects (name, description, company_id, created_by, project_type)
-       values ($1, $2, $3, $4, $5) returning *`,
+       values (public.free_project_name($1), $2, $3, $4, $5) returning *`,
       [name, text(req.body?.description, 2000) || null, req.user.company_id, req.user.id, text(req.body?.project_type, 40) || 'generic']
     )
   );
@@ -324,9 +365,17 @@ router.patch('/projects/:id', route(async (req, res) => {
   const cols = Object.keys(fields);
   if (!cols.length) throw new HttpError(400, 'Nothing to update');
   const sets = cols.map((c, i) => `${db.ident(c)} = $${i + 2}`).join(', ');
-  const { rows } = await db.asUser(me(req), (c) =>
-    c.query(`update public.projects set ${sets} where id = $1 returning *`, [id, ...cols.map((k) => fields[k])])
-  );
+  const { rows } = await db.asUser(me(req), async (c) => {
+    if (fields.name) {
+      const { rows: [{ changed, free }] } = await c.query(
+        `select exists (select 1 from public.projects where id = $1 and lower(trim(name)) <> lower(trim($2))) as changed,
+                public.free_project_name($2) as free`,
+        [id, fields.name]
+      );
+      if (changed && free !== fields.name) throw new HttpError(409, 'This name is already used in your organisation. Try another.');
+    }
+    return c.query(`update public.projects set ${sets} where id = $1 returning *`, [id, ...cols.map((k) => fields[k])]);
+  });
   if (!rows[0]) throw new HttpError(404, 'Project not found or you are not allowed to change it');
   res.json({ project: rows[0] });
 }));
@@ -433,7 +482,7 @@ async function loadRequestForAdmin(req, { id, token }) {
   return request;
 }
 
-const ASSIGNABLE_ROLES = ['viewer', 'operator', 'ml_engineer', 'workspace_admin'];
+const ASSIGNABLE_ROLES = ['user', 'workspace_admin'];
 
 /** Name / email / phone of the person who asked (was rpc get_join_request_user_info) */
 router.get('/join-requests/:id/requester', route(async (req, res) => {
@@ -450,7 +499,7 @@ router.get('/join-requests/:id/requester', route(async (req, res) => {
 
 /** Approve with the role the admin picked (was edge function approve-workspace-request) */
 router.post('/join-requests/approve', route(async (req, res) => {
-  const role = req.body?.role ? String(req.body.role) : 'viewer';
+  const role = req.body?.role ? normalizeRole(String(req.body.role)) : 'user';
   if (!ASSIGNABLE_ROLES.includes(role)) throw new HttpError(400, `Invalid role: ${role}`, { success: false });
   const request = await loadRequestForAdmin(req, { id: req.body?.id, token: req.body?.token });
   let newTrial = { started: false };

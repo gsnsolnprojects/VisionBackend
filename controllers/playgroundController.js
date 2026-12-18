@@ -15,6 +15,7 @@ const { resolveModelCheckpointPath } = require('../services/resolveModelCheckpoi
 const { SAMPLE_COMPANY } = require('../services/sampleLibraryService');
 const { canAccessAllWorkspaces } = require('../utils/workspaceScoping');
 const db = require('../db');
+const { isPrivateUser } = require('../middleware/projectScopeMiddleware');
 const { markPracticeDone } = require('../services/playgroundProgressService');
 const { listLevels, startLevel, saveProgress } = require('../services/playgroundLevelService');
 const { syncBadges, markBadgesSeen } = require('../services/playgroundBadgeService');
@@ -504,6 +505,8 @@ const getPracticeAutoLabel = async (req, res) => {
 const practiceDone = async (req, res) => {
   try {
     if (!req.user?.company) return res.status(400).json({ error: 'No organisation', message: 'Create or join an organisation first.' });
+    // Saved for the whole organisation, so one user must not unlock it for everyone (their level is saved per person)
+    if (isPrivateUser(req.user)) return res.json({ path: { guidedDone: false, practiceDone: true } });
     res.json({ path: await markPracticeDone(req.user.company) });
   } catch (error) {
     console.error('[playground] practice done failed:', error);

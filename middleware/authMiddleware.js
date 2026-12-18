@@ -1,4 +1,4 @@
-const { VALID_ROLES } = require('../utils/permissions');
+const { VALID_ROLES, normalizeRole } = require('../utils/permissions');
 const { getCompanyAccess } = require('../utils/plans');
 const db = require('../db');
 const { verifyAccessToken, isBanned } = require('../services/authService');
@@ -19,9 +19,6 @@ const profileCache = new Map();
 const PROFILE_CACHE_MS = 30 * 1000;
 
 const MAX_CACHE_ENTRIES = 2000;
-
-// Legacy role values still present on some profiles
-const LEGACY_ROLES = { admin: 'workspace_admin', member: 'viewer' };
 
 function pruneCache(cache) {
   if (cache.size <= MAX_CACHE_ENTRIES) return;
@@ -94,8 +91,8 @@ async function resolveUser(req) {
     return { status: 403, error: 'Forbidden', message: 'Your account has been deactivated. Please contact your administrator.' };
   }
 
-  // Same fallback the frontend uses: missing / legacy roles map to the closest current role
-  let role = LEGACY_ROLES[profile.role] || profile.role || 'viewer';
+  // Old role names count as today's. No role at all (nobody gave them one yet) can only look.
+  let role = normalizeRole(profile.role) || 'viewer';
   if (!VALID_ROLES.includes(role)) role = 'viewer';
 
   return {

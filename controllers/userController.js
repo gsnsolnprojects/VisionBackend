@@ -1,4 +1,4 @@
-const { isValidRole } = require('../utils/permissions');
+const { isValidRole, normalizeRole } = require('../utils/permissions');
 const { validateRoleAssignment } = require('../middleware/authorizationMiddleware');
 const { getUserProfile, updateUserActive, deactivateAndRemoveFromWorkspace, deleteAuthUser } = require('../services/accountService');
 const { invalidateUserCache } = require('../middleware/authMiddleware');
@@ -54,19 +54,19 @@ async function validateTargetMemberForManage(req, userId) {
  * Authorization:
  * - Only platform_admin or workspace_admin can call this endpoint
  * - platform_admin can assign any role (including platform_admin)
- * - workspace_admin can assign: workspace_admin, ml_engineer, operator, viewer
+ * - workspace_admin can assign: workspace_admin, user (old role names are saved as user)
  * - workspace_admin cannot assign platform_admin
  * - Users cannot change their own role
  * 
  * Request Body:
  * {
- *   "role": "platform_admin" | "workspace_admin" | "ml_engineer" | "operator" | "viewer"
+ *   "role": "workspace_admin" | "user"
  * }
  */
 const updateUserRoleHandler = async (req, res) => {
   try {
     const { userId } = req.params;
-    const { role: newRole } = req.body;
+    const newRole = normalizeRole(req.body?.role); // an older app may still send an old name
 
     // Validate user is authenticated
     if (!req.user) {
@@ -105,7 +105,7 @@ const updateUserRoleHandler = async (req, res) => {
       return res.status(400).json({
         success: false,
         error: 'Invalid role',
-        message: `Role must be one of: platform_admin, workspace_admin, ml_engineer, operator, viewer`,
+        message: `Role must be one of: workspace_admin, user`,
         provided: newRole
       });
     }

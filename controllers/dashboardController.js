@@ -11,9 +11,10 @@ const auditService = require('../services/auditService');
 const path = require('path');
 const { deleteProjectRow } = require('../services/accountService');
 const { removeLibraryEntriesForDatasets } = require('../services/sampleLibraryService');
-const { countStoredImages, countTrainingRunsThisMonth, countPredictionsThisMonth, keepDeletedUsage, keepUsageHistory, allowanceStart } = require('../utils/usage');
+const { ownUsageThisMonth, countStoredImages, countTrainingRunsThisMonth, countPredictionsThisMonth, keepDeletedUsage, keepUsageHistory, allowanceStart } = require('../utils/usage');
 const UsageRecord = require('../models/UsageRecord');
 const { getPathProgress } = require('../services/playgroundProgressService');
+const { isPrivateUser, showsOwnUsage } = require('../middleware/projectScopeMiddleware');
 
 const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -613,10 +614,15 @@ const getLearningProgress = async (req, res) => {
         Dataset.countDocuments({ company, deletedAt: null, linkedFrom: { $ne: null } }),
         Model.countDocuments({ company, linkedFrom: null }),
         InferenceJob.countDocuments({ company, status: 'completed', purpose: { $ne: 'practice' } }),
-        countStoredImages(company),
-        countTrainingRunsThisMonth(company, allowanceStart(req.user?.access)),
-        countPredictionsThisMonth(company, allowanceStart(req.user?.access)),
-        getPathProgress(company),
+        ...(showsOwnUsage(req.user)
+          ? ownUsageThisMonth(company)
+          : [
+              countStoredImages(company),
+              countTrainingRunsThisMonth(company, allowanceStart(req.user?.access)),
+              countPredictionsThisMonth(company, allowanceStart(req.user?.access)),
+            ]),
+        // Shared by the organisation; a user's own levels are saved per person instead
+        isPrivateUser(req.user) ? { guidedDone: false, practiceDone: false } : getPathProgress(company),
       ]);
     res.json({ datasets, sampleDatasets, models, predictions, storedImages, trainingRunsThisMonth, predictionsThisMonth, path });
   } catch (error) {

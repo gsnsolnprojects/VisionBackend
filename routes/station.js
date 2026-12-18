@@ -1,4 +1,5 @@
 const express = require('express');
+const { keepProjectScope } = require('../middleware/projectScopeMiddleware');
 const router = express.Router();
 const multer = require('multer');
 const path = require('path');
@@ -38,7 +39,7 @@ const defectUpload = multer({
 router.post('/runs', authenticateToken, requirePermission('runInference'), upsertRun);
 
 // POST /api/station/runs/:runId/defects — upload one defect snapshot (idempotent on clientDefectId)
-router.post('/runs/:runId/defects', authenticateToken, requirePermission('runInference'), defectUpload.single('image'), uploadDefect);
+router.post('/runs/:runId/defects', authenticateToken, requirePermission('runInference'), defectUpload.single('image'), keepProjectScope, uploadDefect);
 
 // GET /api/station/runs — list runs for the workspace
 router.get('/runs', authenticateToken, requirePermission('viewInferenceResults'), listRuns);

@@ -1,3 +1,5 @@
+const db = require('../db');
+const { currentScope, unscoped, ownsName } = require('../utils/projectScope');
 const InferenceJob = require('../models/InferenceJob');
 const ActionItem = require('../models/ActionItem');
 const Model = require('../models/Model');
@@ -28,6 +30,46 @@ const RENAME_TARGETS = [
   { label: 'trainingJobs', Model: TrainingJob },
   { label: 'observations', Model: Observation },
 ];
+
+/** Every Mongo record of a project, moved to its new name; how many per collection */
+async function renameRecords(company, oldProjectName, newProjectName) {
+  const collections = {};
+  for (const { label, Model: TargetModel } of RENAME_TARGETS) {
+    const result = await TargetModel.updateMany(
+      { company, project: oldProjectName },
+      { $set: { project: newProjectName } }
+    );
+    collections[label] = result.modifiedCount;
+  }
+
+  // MobileInspectConfig has a UNIQUE index on {company, project} — handle
+  // separately so a pre-existing stray config at the new name (unlikely,
+  // but possible) reports a clear error instead of silently failing.
+  try {
+    const configResult = await MobileInspectConfig.updateOne(
+      { company, project: oldProjectName },
+      { $set: { project: newProjectName } }
+    );
+    collections.mobileInspectConfig = configResult.modifiedCount;
+  } catch (configErr) {
+    collections.mobileInspectConfig = 0;
+    collections.mobileInspectConfigError = configErr.message;
+  }
+
+  // ObservationCounter also has a UNIQUE index on {company, project} — same
+  // reasoning as MobileInspectConfig above.
+  try {
+    const counterResult = await ObservationCounter.updateOne(
+      { company, project: oldProjectName },
+      { $set: { project: newProjectName } }
+    );
+    collections.observationCounters = counterResult.modifiedCount;
+  } catch (counterErr) {
+    collections.observationCounters = 0;
+    collections.observationCountersError = counterErr.message;
+  }
+  return collections;
+}
 
 /**
  * PATCH /api/projects/rename
@@ -67,41 +109,19 @@ const renameProject = async (req, res) => {
       }
     }
 
-    const collections = {};
-    for (const { label, Model: TargetModel } of RENAME_TARGETS) {
-      const result = await TargetModel.updateMany(
-        { company, project: oldProjectName },
-        { $set: { project: newProjectName } }
+    // Private projects: the new name must be one of the user's own, and the old name nobody else's
+    const scope = currentScope();
+    if (scope?.mode === 'own') {
+      const othersNow = await db.one(
+        'select 1 from public.projects where company_id = $1 and trim(name) = $2 and created_by is distinct from $3 limit 1',
+        [req.user.company_id, oldProjectName, req.user.id]
       );
-      collections[label] = result.modifiedCount;
+      if (othersNow || !ownsName(scope, newProjectName)) {
+        return res.status(404).json({ error: 'Project not found', message: 'This project was not found.' });
+      }
     }
-
-    // MobileInspectConfig has a UNIQUE index on {company, project} — handle
-    // separately so a pre-existing stray config at the new name (unlikely,
-    // but possible) reports a clear error instead of silently failing.
-    try {
-      const configResult = await MobileInspectConfig.updateOne(
-        { company, project: oldProjectName },
-        { $set: { project: newProjectName } }
-      );
-      collections.mobileInspectConfig = configResult.modifiedCount;
-    } catch (configErr) {
-      collections.mobileInspectConfig = 0;
-      collections.mobileInspectConfigError = configErr.message;
-    }
-
-    // ObservationCounter also has a UNIQUE index on {company, project} — same
-    // reasoning as MobileInspectConfig above.
-    try {
-      const counterResult = await ObservationCounter.updateOne(
-        { company, project: oldProjectName },
-        { $set: { project: newProjectName } }
-      );
-      collections.observationCounters = counterResult.modifiedCount;
-    } catch (counterErr) {
-      collections.observationCounters = 0;
-      collections.observationCountersError = counterErr.message;
-    }
+    // The records are still under the old name, which is no longer one of the user's projects
+    const collections = await unscoped(() => renameRecords(company, oldProjectName, newProjectName));
 
     auditService.logAction({
       action: 'update',

@@ -8,6 +8,7 @@ const {
 } = require('../middleware/customerAccessMiddleware');
 const TrainingJob = require('../models/TrainingJob');
 const { buildWorkspaceFilter, validateWorkspaceAccess, canAccessAllWorkspaces } = require('../utils/workspaceScoping');
+const { unscoped } = require('../utils/projectScope');
 const fs = require('fs');
 const path = require('path');
 const storageAdapter = require('../services/storageAdapter');
@@ -706,7 +707,7 @@ const deleteModel = async (req, res) => {
     }
 
     // ✅ A GSN sample model that customers still use can't be deleted
-    const links = await Model.countDocuments({ linkedFrom: model._id });
+    const links = await unscoped(() => Model.countDocuments({ linkedFrom: model._id }).exec());
     if (links > 0) {
       const message = `${links} customer project${links === 1 ? ' uses' : 's use'} this model as a sample, so it can't be deleted.`;
       return res.status(409).json({ error: message, message });
@@ -716,7 +717,7 @@ const deleteModel = async (req, res) => {
     // GSN's folder, and some records share one folder (e.g. the same training registered twice)
     const folderShared =
       !!model.linkedFrom ||
-      !!(model.storagePath && (await Model.exists({ _id: { $ne: model._id }, storagePath: model.storagePath })));
+      !!(model.storagePath && (await unscoped(() => Model.exists({ _id: { $ne: model._id }, storagePath: model.storagePath }).exec())));
 
     // ✅ Delete storage folder from disk if it exists
     // The storagePath contains the entire model directory with checkpoints, charts, etc.

@@ -1,4 +1,5 @@
 const express = require('express');
+const { keepProjectScope } = require('../middleware/projectScopeMiddleware');
 const router = express.Router();
 const multer = require('multer');
 const path = require('path');
@@ -118,6 +119,7 @@ router.post('/upload',
     { name: 'files', maxCount: 10000 }, // ✅ Accept up to 10000 files (controller validates)
     { name: 'fileMeta', maxCount: 1 } // ✅ Accept optional fileMeta (JSON file, validated by fileFilter)
   ]),
+  keepProjectScope,
   // ✅ Error handler for Multer errors (e.g., fileMeta validation fails)
   (err, req, res, next) => {
     if (err) {
@@ -240,6 +242,7 @@ router.post(
   authenticateToken,
   requirePermission('uploadDatasets'),
   upload.fields([{ name: 'files', maxCount: 1000 }]),
+  keepProjectScope,
   (err, req, res, next) => {
     if (err) {
       return res.status(400).json({ error: 'Upload error', message: err.message });

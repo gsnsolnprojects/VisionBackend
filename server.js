@@ -1,6 +1,7 @@
 require('dotenv').config();
 const express = require('express');
 const mongoose = require('mongoose');
+require('./utils/projectScope'); // before the models: adds the private-projects rule to them
 const { initQueues } = require('./queue');
 const datasetRoutes = require('./routes/datasets');
 const annotationRoutes = require('./routes/annotations');
@@ -22,6 +23,7 @@ const sampleRoutes = require('./routes/samples');
 const { authenticateToken } = require('./middleware/authMiddleware');
 const { requirePlanForWork } = require('./middleware/planAccessMiddleware');
 const { customerAccess } = require('./middleware/customerAccessMiddleware');
+const { projectScope } = require('./middleware/projectScopeMiddleware');
 const { datasetAccess } = require('./middleware/datasetAccessMiddleware');
 const dns = require('dns');
 
@@ -122,6 +124,9 @@ app.use('/api', requirePlanForWork);
 // uploading or labelling), and linked sample datasets are read-only for everyone
 app.use('/api', customerAccess);
 
+// ✅ Private projects: a user sees only the projects they created (GSN's team shares its projects)
+app.use('/api', projectScope);
+
 // ✅ Request logging middleware (for debugging)
 app.use((req, res, next) => {
   // Log ALL requests (for debugging thumbnail issue)
@@ -210,6 +215,9 @@ app.use('/api/demo/extinguisher', demoExtinguisherRoutes);
 // ✅ The signed-in person's own data: profile, organisation, members, invites, projects,
 // join requests. All routes in routes/account.js are prefixed with /api/account
 app.use('/api/account', require('./routes/account'));
+
+// ✅ My Students: an organisation's admin follows the users in it
+app.use('/api/students', require('./routes/students'));
 
 // ✅ Register user management routes
 // All routes in routes/users.js will be prefixed with /api/users

@@ -459,7 +459,7 @@ test('members cannot make themselves superadmin or change their own organisation
   assert.ok(p.company_id, 'organisation is not editable through /profile');
 });
 
-test('invite flow: invite -> sign up from the link (no extra email check) -> accept -> viewer', async () => {
+test('invite flow: invite -> sign up from the link (no extra email check) -> accept -> user', async () => {
   const owner = await newUser('Owner');
   const org = await owner.c.call('POST', '/api/account/company', { companyName: `Org ${uniq()}`, adminEmail: 'o@example.com' });
   const companyId = org.body.company.id;
@@ -484,7 +484,7 @@ test('invite flow: invite -> sign up from the link (no extra email check) -> acc
   const accept = await c.call('POST', `/api/invites/${token}/accept`);
   assert.equal(accept.body.ok, true, JSON.stringify(accept.body));
   const p = await db.one('select role, company_id from public.profiles where lower(email) = $1', [invitee]);
-  assert.equal(p.role, 'viewer');
+  assert.equal(p.role, 'user');
   assert.equal(p.company_id, companyId);
   assert.equal((await c.call('POST', `/api/invites/${token}/accept`)).body.error, 'invite already accepted');
 
@@ -521,9 +521,9 @@ test('join request flow: only the admin it was sent to may approve', async () =>
   assert.equal((await owner.c.call('POST', '/api/account/join-requests/approve', { id: reqId, role: 'platform_admin' })).status, 400, 'cannot hand out superadmin');
   const ok = await owner.c.call('POST', '/api/account/join-requests/approve', { id: reqId, role: 'operator' });
   assert.equal(ok.status, 200, JSON.stringify(ok.body));
-  assert.equal(ok.body.role, 'operator');
+  assert.equal(ok.body.role, 'user');
   const p = await db.one('select role, company_id from public.profiles where id = $1', [requester.id]);
-  assert.equal(p.role, 'operator', 'the role the admin picked');
+  assert.equal(p.role, 'user', 'an old role name from an older app is saved as user');
   assert.ok(p.company_id);
   assert.equal((await requester.c.call('GET', '/api/account/join-requests/mine?status=decided')).body.request.status, 'approved');
 });

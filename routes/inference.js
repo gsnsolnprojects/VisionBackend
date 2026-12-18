@@ -1,5 +1,6 @@
 const express = require('express');
 const { enforceImageRules } = require('../utils/imageRules');
+const { keepProjectScope } = require('../middleware/projectScopeMiddleware');
 const router = express.Router();
 const multer = require('multer');
 const path = require('path');
@@ -87,7 +88,7 @@ router.get('/history', authenticateToken, requirePermission('viewInferenceResult
 
 // POST /api/inference/start - Start batch inference (images/videos)
 // Uploaded test photos follow the plan's size rules (utils/imageRules)
-router.post('/start', authenticateToken, requirePermission('runInference'), uploadInferenceImages.array('files', 1000), enforceImageRules, startBatchInference);
+router.post('/start', authenticateToken, requirePermission('runInference'), uploadInferenceImages.array('files', 1000), keepProjectScope, enforceImageRules, startBatchInference);
 
 // POST /api/inference/live/start - Start live camera inference
 router.post('/live/start', authenticateToken, requirePermission('runInference'), startLiveInference);
@@ -130,7 +131,7 @@ router.post(
   '/:inferenceId/images',
   authenticateToken,
   requirePermissionOr(['deleteProjects', 'deleteOwnInference']),
-  uploadInferenceImages.array('files', 50),
+  uploadInferenceImages.array('files', 50), keepProjectScope,
   addInferenceImages
 );
 

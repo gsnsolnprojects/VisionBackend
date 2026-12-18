@@ -58,6 +58,29 @@ const PERMISSIONS = {
     'manageActions',
     'approveActions'
   ],
+  // Everyone who joins an organisation: the full journey (data, labels, training, tests, reports),
+  // without members, roles and billing
+  user: [
+    'manageProjects',
+    'deleteProjects',
+    'deleteOwnInference',
+    'uploadDatasets',
+    'deleteDatasets',
+    'viewRawDatasetImages',
+    'startTraining',
+    'tuneHyperparameters',
+    'viewTrainingMetrics',
+    'runInference',
+    'monitorInference',
+    'viewInferenceResults',
+    'viewProjects',
+    'viewDatasets',
+    'viewModels',
+    'viewInference',
+    'viewActions',
+    'manageActions'
+  ],
+  // Old roles, kept for the check in normalizeRole() and for accounts without any role (viewer)
   ml_engineer: [
     'uploadDatasets',
     'viewRawDatasetImages',
@@ -102,10 +125,25 @@ const PERMISSIONS = {
 const VALID_ROLES = [
   'platform_admin',
   'workspace_admin',
+  'user',
   'ml_engineer',
   'operator',
   'viewer'
 ];
+
+/** Role names from before the simple roles (Dec 2026), and what they count as now */
+const OLD_ROLES = {
+  admin: 'workspace_admin',
+  member: 'user',
+  viewer: 'user',
+  operator: 'user',
+  ml_engineer: 'user'
+};
+
+/** Today's name for a stored or requested role; unknown values are returned as they are */
+function normalizeRole(role) {
+  return Object.hasOwn(OLD_ROLES, role ?? '') ? OLD_ROLES[role] : role;
+}
 
 /**
  * Check if a role has a specific permission
@@ -167,7 +205,7 @@ function canAssignRole(assignerRole, targetRole) {
 
   // workspace_admin can assign workspace roles (not platform_admin)
   if (assignerRole === 'workspace_admin') {
-    const allowedRoles = ['workspace_admin', 'ml_engineer', 'operator', 'viewer'];
+    const allowedRoles = ['workspace_admin', 'user', 'ml_engineer', 'operator', 'viewer'];
     return allowedRoles.includes(targetRole);
   }
 
@@ -215,6 +253,7 @@ async function verifyUserRole(userId, claimedRole) {
 const rolePermissions = PERMISSIONS;
 
 module.exports = {
+  normalizeRole,
   PERMISSIONS,
   rolePermissions, // Alias for documentation compatibility
   VALID_ROLES,

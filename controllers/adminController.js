@@ -384,6 +384,15 @@ async function loadTargetUser(userId, req) {
   return { profile, authUser, email: authUser?.email || profile?.email || null };
 }
 
+/** The company that would have nobody left without this person; null if others are in it, or it is GSN */
+async function companyLeftEmptyBy(profile) {
+  if (!profile?.company_id) return null;
+  const company = await companyById(profile.company_id);
+  if (!company || isGsn(company.name)) return null;
+  const others = await db.one('select 1 from public.profiles where company_id = $1 and id <> $2 limit 1', [company.id, profile.id]);
+  return others ? null : company;
+}
+
 /**
  * PATCH /api/admin/users/:userId  { name, email, phone? }
  * Corrects a user's details. A new email works for sign-in straight away (no confirmation email);
@@ -545,6 +554,7 @@ const setUserStatus = async (req, res) => {
  * are kept (their "created by" is cleared first).
  */
 const deleteUser = async (req, res) => {
+  const steps = [];
   try {
     const { userId } = req.params;
     const confirmEmail = String(req.body?.confirmEmail || '').trim().toLowerCase();
@@ -555,8 +565,31 @@ const deleteUser = async (req, res) => {
       return res.status(400).json({ error: 'Confirmation failed', message: "Type the user's email exactly to confirm" });
     }
 
+    // The last member takes the organisation and all its data with them (GSN always stays)
+    const company = await companyLeftEmptyBy(target.profile);
+    if (company) {
+      if (req.body?.deleteOrganisation !== true) {
+        return res.status(409).json({
+          error: 'Last member',
+          code: 'last_member',
+          message: `This is the last member of ${company.name}, so the organisation and all its data would be deleted too. Refresh the page and try again.`,
+        });
+      }
+      const running = await runningJobsMessage(company.name);
+      if (running) return res.status(409).json({ error: 'Jobs still running', message: running });
+      if (await stopBilling(company.id)) steps.push('cancelled Razorpay subscription');
+    }
+
     // One transaction: keep everything the user created (clear created_by), then delete the account
     await db.asSystem(async (client) => {
+      if (company) {
+        // Joining by class code locks the same row, so nobody can join while this decides
+        await client.query('select 1 from public.companies where id = $1 for update', [company.id]);
+        const { rowCount } = await client.query('select 1 from public.profiles where company_id = $1 and id <> $2 limit 1', [company.id, userId]);
+        if (rowCount) throw new Error(`Someone has just joined ${company.name}, so nothing was deleted. Refresh the page and try again.`);
+        await client.query('update public.profiles set company_id = null where id = $1', [userId]);
+        await deleteCompanyRows(client, company);
+      }
       for (const table of ['companies', 'projects', 'datasets', 'company_invites']) {
         try {
           await client.query(`update public.${table} set created_by = null where created_by = $1`, [userId]);
@@ -571,6 +604,7 @@ const deleteUser = async (req, res) => {
       }
     });
     invalidateUserCache(userId);
+    steps.push(company ? 'deleted the account and the organisation' : 'deleted the account');
 
     auditService.logAction({
       action: 'delete',
@@ -579,11 +613,22 @@ const deleteUser = async (req, res) => {
       details: { email: target.email, companyId: target.profile?.company_id || null, by: 'superadmin' },
       req,
     });
+    if (company) {
+      const mongo = await deleteCompanyData(company.name);
+      steps.push('deleted datasets, models, jobs, results and files');
+      auditService.logAction({
+        action: 'delete',
+        resourceType: 'company',
+        resourceId: company.id,
+        details: { company: company.name, change: 'last member deleted', mongo, by: 'superadmin' },
+        req,
+      });
+    }
 
-    res.json({ success: true, userId });
+    res.json({ success: true, userId, deletedOrganisation: company?.name || null });
   } catch (error) {
-    console.error('[admin] delete user failed:', error);
-    res.status(500).json({ error: 'Could not delete user', message: error.message });
+    console.error('[admin] delete user failed:', error, 'completed steps:', steps);
+    res.status(500).json({ error: 'Could not delete user', message: error.message, completedSteps: steps });
   }
 };
 
@@ -888,6 +933,30 @@ const resetCompany = async (req, res) => {
   }
 };
 
+/** Why a company can't be deleted right now (a job would keep writing into it), or null */
+async function runningJobsMessage(companyName) {
+  const [activeTraining, activeInference] = await Promise.all([
+    TrainingJob.countDocuments({ company: companyName, status: { $in: ACTIVE_JOB_STATUSES } }),
+    InferenceJob.countDocuments({ company: companyName, status: { $in: ACTIVE_JOB_STATUSES } }),
+  ]);
+  if (activeTraining + activeInference === 0) return null;
+  return `This company has ${activeTraining} training and ${activeInference} inference job(s) queued or running. Cancel them first.`;
+}
+
+/** Stops a company's autopay, so it is never charged again. True if there was one to stop. */
+async function stopBilling(companyId) {
+  const sub = await db.one('select * from public.company_subscriptions where company_id = $1', [companyId]);
+  if (!sub?.razorpay_subscription_id || !['active', 'past_due'].includes(sub.status)) return false;
+  await razorpay.cancelSubscriptionNow(sub.razorpay_subscription_id);
+  return true;
+}
+
+/** The company's account rows: projects, datasets, invites and subscription go with it, and join requests */
+async function deleteCompanyRows(client, company) {
+  await client.query('delete from public.workspace_join_requests where company_name = $1', [company.name]);
+  await client.query('delete from public.companies where id = $1', [company.id]);
+}
+
 /**
  * DELETE /api/admin/companies/:companyId  { confirmName }
  * Permanently deletes a company and everything it owns. Members keep their login
@@ -909,23 +978,11 @@ const deleteCompany = async (req, res) => {
     }
 
     const companyName = company.name;
-    const [activeTraining, activeInference] = await Promise.all([
-      TrainingJob.countDocuments({ company: companyName, status: { $in: ACTIVE_JOB_STATUSES } }),
-      InferenceJob.countDocuments({ company: companyName, status: { $in: ACTIVE_JOB_STATUSES } }),
-    ]);
-    if (activeTraining + activeInference > 0) {
-      return res.status(409).json({
-        error: 'Jobs still running',
-        message: `This company has ${activeTraining} training and ${activeInference} inference job(s) queued or running. Cancel them first.`,
-      });
-    }
+    const running = await runningJobsMessage(companyName);
+    if (running) return res.status(409).json({ error: 'Jobs still running', message: running });
 
     // 1) Stop billing first, so a deleted company is never charged again
-    const sub = await db.one('select * from public.company_subscriptions where company_id = $1', [companyId]);
-    if (sub?.razorpay_subscription_id && ['active', 'past_due'].includes(sub.status)) {
-      await razorpay.cancelSubscriptionNow(sub.razorpay_subscription_id);
-      steps.push('cancelled Razorpay subscription');
-    }
+    if (await stopBilling(companyId)) steps.push('cancelled Razorpay subscription');
 
     // 2) Members stay as users but leave the company
     const { rows: members } = await db.query(
@@ -936,10 +993,7 @@ const deleteCompany = async (req, res) => {
     steps.push(`removed ${members?.length || 0} member(s) from the company`);
 
     // 3) Account rows: the company (projects, datasets, invites, subscription cascade) + join requests
-    await db.asSystem(async (client) => {
-      await client.query('delete from public.workspace_join_requests where company_name = $1', [companyName]);
-      await client.query('delete from public.companies where id = $1', [companyId]);
-    });
+    await db.asSystem((client) => deleteCompanyRows(client, company));
     steps.push('deleted company, projects and invites');
 
     // 4) MongoDB data and files on disk (audit log is kept as history)

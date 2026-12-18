@@ -10,6 +10,7 @@ const Model = require('../models/Model');
 const SampleLibraryItem = require('../models/SampleLibraryItem');
 const { copyDataset } = require('../services/datasetCopyService');
 const db = require('../db');
+const { isPrivateUser } = require('../middleware/projectScopeMiddleware');
 const auditService = require('../services/auditService');
 const { SAMPLE_COMPANY, readyGsnDatasetFilter, isOnThisServer } = require('../services/sampleLibraryService');
 
@@ -69,8 +70,9 @@ async function resolveTargetProject(req) {
   if (!project) return { status: 400, message: 'Choose a project to add the sample to' };
 
   const data = await db.one(
-    'select id, name from public.projects where company_id = $1 and name = $2 limit 1',
-    [req.user.company_id, project]
+    `select id, name from public.projects
+      where company_id = $1 and name = $2 and ($3::uuid is null or created_by = $3) limit 1`,
+    [req.user.company_id, project, isPrivateUser(req.user) ? req.user.id : null]
   );
   if (!data) return { status: 404, message: `Project "${project}" was not found in your organisation` };
   return { company: req.user.company, project: data.name };

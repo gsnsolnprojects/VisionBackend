@@ -1,6 +1,7 @@
 const db = require('../db');
 const razorpay = require('../services/razorpayService');
 const { invalidateCompanyCache } = require('../middleware/authMiddleware');
+const { showsOwnUsage } = require('../middleware/projectScopeMiddleware');
 const { PLANS, PLAN_ORDER, TRIAL } = require('../utils/plans');
 const { countActiveLiveStreams } = require('./inferenceController');
 
@@ -32,8 +33,8 @@ const getSubscription = async (req, res) => {
 
     const counts = await db.one(
       `select (select count(*)::int from public.profiles where company_id = $1) as members,
-              (select count(*)::int from public.projects where company_id = $1) as projects`,
-      [companyId]
+              (select count(*)::int from public.projects where company_id = $1 and ($2::uuid is null or created_by = $2)) as projects`,
+      [companyId, showsOwnUsage(req.user) ? req.user.id : null]
     );
     const members = { count: counts.members };
     const projects = { count: counts.projects };

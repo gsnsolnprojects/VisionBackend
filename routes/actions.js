@@ -1,4 +1,5 @@
 const express = require('express');
+const { keepProjectScope } = require('../middleware/projectScopeMiddleware');
 const router = express.Router();
 const multer = require('multer');
 const path = require('path');
@@ -66,7 +67,7 @@ router.post(
   '/:actionId/after-photo',
   authenticateToken,
   requirePermissionOr(['manageActions', 'approveActions']),
-  uploadAfterPhotoStorage.single('file'),
+  uploadAfterPhotoStorage.single('file'), keepProjectScope,
   uploadAfterPhoto
 );
 

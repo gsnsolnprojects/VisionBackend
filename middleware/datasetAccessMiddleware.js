@@ -2,6 +2,7 @@ const mongoose = require('mongoose');
 const Dataset = require('../models/Dataset');
 const SampleLibraryItem = require('../models/SampleLibraryItem');
 const { SAMPLE_COMPANY } = require('../services/sampleLibraryService');
+const { currentScope, unscoped, ownsName } = require('../utils/projectScope');
 const { validateWorkspaceAccess, canAccessAllWorkspaces } = require('../utils/workspaceScoping');
 
 /**
@@ -32,8 +33,14 @@ async function datasetAccess(req, res, next) {
       return next();
     }
 
-    const dataset = await Dataset.findById(datasetId).select('company').lean();
+    const dataset = await unscoped(() => Dataset.findById(datasetId).select('company project').lean());
     if (!dataset) return next();
+
+    // A classmate's dataset
+    const scope = currentScope();
+    if (scope?.mode === 'own' && dataset.company === scope.company && !ownsName(scope, dataset.project)) {
+      return res.status(404).json({ error: 'Dataset not found', message: 'This dataset was not found.' });
+    }
 
     const access = validateWorkspaceAccess(req.user, dataset.company);
     if (

@@ -4,6 +4,7 @@ const Dataset = require('../models/Dataset');
 const UsageCarryover = require('../models/UsageCarryover');
 const UsageRecord = require('../models/UsageRecord');
 const AuditLog = require('../models/AuditLog');
+const { unscoped } = require('./projectScope');
 
 /**
  * Plan usage counts for a company, used by the monthly allowances (Playground: 5 training
@@ -57,19 +58,23 @@ async function carriedOver(company, since = startOfMonthIST()) {
 /** Training runs started this month, or since `since` (see allowanceStart) */
 async function countTrainingRunsThisMonth(company, since = startOfMonthIST()) {
   const [live, kept] = await Promise.all([
-    TrainingJob.countDocuments({ company, createdAt: { $gte: since }, ...COUNTED_RUN }),
+    // The allowance belongs to the organisation, so everyone's runs count
+    unscoped(() => TrainingJob.countDocuments({ company, createdAt: { $gte: since }, ...COUNTED_RUN }).exec()),
     carriedOver(company, since),
   ]);
   return live + (kept.trainingRuns || 0);
 }
 
+const predictedImages = (company, createdAt) =>
+  InferenceJob.aggregate([
+    { $match: { company, createdAt, status: NOT_WASTED, purpose: { $nin: ['practice', 'learning'] } } },
+    { $group: { _id: null, images: { $sum: { $ifNull: ['$progress.totalImages', 0] } } } },
+  ]).exec();
+
 /** Images sent for prediction this month, or since `since` (a batch of 20 images counts as 20) */
 async function countPredictionsThisMonth(company, since = startOfMonthIST()) {
   const [[row], kept] = await Promise.all([
-    InferenceJob.aggregate([
-      { $match: { company, createdAt: { $gte: since }, status: NOT_WASTED, purpose: { $nin: ['practice', 'learning'] } } },
-      { $group: { _id: null, images: { $sum: { $ifNull: ['$progress.totalImages', 0] } } } },
-    ]),
+    unscoped(() => predictedImages(company, { $gte: since })),
     carriedOver(company, since),
   ]);
   return (row?.images ?? 0) + (kept.predictions || 0);
@@ -157,17 +162,34 @@ const ownDatasetFilter = (company) => ({
   isAugmented: { $ne: true },
 });
 
-/** Images stored in the company's own datasets */
-async function countStoredImages(company) {
-  const [row] = await Dataset.aggregate([
+const storedImages = (company) =>
+  Dataset.aggregate([
     // Extra training photos (augmented versions) are files on disk too, so they count here
     { $match: { ...ownDatasetFilter(company), isAugmented: { $in: [true, false, null] } } },
     { $group: { _id: null, images: { $sum: { $ifNull: ['$totalImages', 0] } } } },
-  ]);
+  ]).exec();
+
+/** Images stored in the company's own datasets */
+async function countStoredImages(company) {
+  const [row] = await unscoped(() => storedImages(company));
   return row?.images ?? 0;
 }
 
+/**
+ * What one user of a class has used: [stored images, training runs, predictions] this month. Runs in
+ * the request's private-projects scope (utils/projectScope.js), which leaves only their own work.
+ */
+function ownUsageThisMonth(company) {
+  const createdAt = { $gte: startOfMonthIST() };
+  return [
+    storedImages(company).then(([row]) => row?.images ?? 0),
+    TrainingJob.countDocuments({ company, createdAt, ...COUNTED_RUN }).exec(),
+    predictedImages(company, createdAt).then(([row]) => row?.images ?? 0),
+  ];
+}
+
 module.exports = {
+  ownUsageThisMonth,
   startOfMonthIST,
   allowanceStart,
   monthKeyIST,

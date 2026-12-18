@@ -3,16 +3,47 @@
  *
  * GET  /api/invites/:token         public: is the invite still valid, and for which organisation
  *                                  (was edge function validate-invite)
- * POST /api/invites/:token/accept  signed in: join the organisation as a viewer
+ * POST /api/invites/:token/accept  signed in: join the organisation as a user
  *                                  (was edge function accept-invite; now uses the signed-in user,
  *                                  not a user id sent in the request body)
+ *
+ * Class codes (/join/<code> in the web app, services/classCodeService.js):
+ * GET  /api/invites/code/:code       public: the organisation's name, to check before joining
+ * POST /api/invites/code/:code/join  signed in: join it as a user
  */
 const express = require('express');
 const rateLimit = require('express-rate-limit');
 const db = require('../db');
 const { authenticateToken, invalidateUserCache } = require('../middleware/authMiddleware');
 
+const { classLimiter } = require('./auth');
+const { ClassCodeError, findCompanyByCode, joinByCode } = require('../services/classCodeService');
+
 const router = express.Router();
+
+// ---- class codes (before the limit below: a whole class shares one internet address) ----------
+
+const codeLimiter = classLimiter({ windowMinutes: 15, max: 300, perDay: 2880 });
+
+const codeRoute = (fn) => async (req, res) => {
+  try {
+    res.json({ ok: true, ...(await fn(req)) });
+  } catch (err) {
+    if (err instanceof ClassCodeError) return res.status(err.status).json({ ok: false, error: err.message, message: err.message, code: err.code });
+    console.error('[class code] failed:', err);
+    res.status(500).json({ ok: false, error: 'Could not use the class code. Please try again.', message: 'Could not use the class code. Please try again.' });
+  }
+};
+
+router.get('/code/:code', codeLimiter, codeRoute(async (req) => ({ company_name: (await findCompanyByCode(req.params.code)).name })));
+
+router.post('/code/:code/join', codeLimiter, authenticateToken, codeRoute(async (req) => {
+  const { company, alreadyMember } = await joinByCode({ code: req.params.code, userId: req.user.id });
+  invalidateUserCache(req.user.id);
+  return { company_name: company.name, already_member: alreadyMember };
+}));
+
+// ---- emailed invites --------------------------------------------------------------------------
 
 router.use(rateLimit({ windowMs: 15 * 60 * 1000, limit: 60, standardHeaders: 'draft-7', legacyHeaders: false }));
 
@@ -70,7 +101,7 @@ router.post('/:token/accept', authenticateToken, async (req, res) => {
     }
 
     await db.asSystem(async (c) => {
-      await c.query(`update public.profiles set company_id = $2, role = 'viewer' where id = $1`, [req.user.id, invite.company_id]);
+      await c.query(`update public.profiles set company_id = $2, role = 'user' where id = $1`, [req.user.id, invite.company_id]);
       await c.query(`update public.company_invites set status = 'accepted' where id = $1`, [invite.id]);
     });
     invalidateUserCache(req.user.id);

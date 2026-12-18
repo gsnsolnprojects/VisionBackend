@@ -1,4 +1,8 @@
 const { getAuditLogs } = require('../services/auditService');
+const { canAccessAllWorkspaces } = require('../utils/workspaceScoping');
+
+/** Matches nothing: someone without an organisation has no activity to see */
+const NO_COMPANY = '\u0000';
 
 /**
  * Audit Controller
@@ -35,8 +39,9 @@ const getAuditLog = async (req, res) => {
       limit
     } = req.query;
 
+    // Only the superadmin may read other organisations' activity
     const result = await getAuditLogs({
-      company,
+      company: canAccessAllWorkspaces(req.user) ? company : req.user.company || NO_COMPANY,
       project,
       userId,
       action,

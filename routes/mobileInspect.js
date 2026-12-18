@@ -1,4 +1,5 @@
 const express = require('express');
+const { keepProjectScope } = require('../middleware/projectScopeMiddleware');
 const router = express.Router();
 const multer = require('multer');
 const path = require('path');
@@ -113,7 +114,7 @@ router.get(
 router.post(
   '/',
   requirePermission('runInference'),
-  uploadInspectImages.array('files', 50),
+  uploadInspectImages.array('files', 50), keepProjectScope,
   startMobileInspect
 );
 
@@ -122,7 +123,7 @@ router.post(
 router.post(
   '/confirm-on-device',
   requirePermission('runInference'),
-  uploadInspectImages.array('files', 50),
+  uploadInspectImages.array('files', 50), keepProjectScope,
   confirmOnDeviceInspect
 );
 
