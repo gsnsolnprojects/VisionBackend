@@ -18,7 +18,7 @@ const {
   normalizePolygonPoints,
   bboxToPolygon
 } = require('../utils/yoloConverter');
-const { splitDatasetByGroup } = require('../utils/splitDataset');
+const { splitDatasetByGroup, photoKinds } = require('../utils/splitDataset');
 const { isGsnUser, isDatasetTraining } = require('../middleware/customerAccessMiddleware');
 const { COPY_NAME, removeCopies } = require('../services/datasetCopies');
 
@@ -1403,13 +1403,14 @@ const convertAnnotationsToYOLO = async (req, res) => {
         storedPath: img.storedPath,
         imageDoc: img,
       }));
-      // Photos with a defect and good photos are split separately, so the held-out test and the
-      // validation set get both kinds (otherwise a few good photos can all land in training)
-      const withBoxes = new Set(
-        (await Annotation.distinct('imageId', { imageId: { $in: pool.map((item) => item.imageDoc._id) } })).map(String)
-      );
+      // Each kind of photo is split on its own, so the held-out test and the validation set get
+      // every kind (otherwise a few good photos can all land in training)
+      const boxes = await Annotation.find({ imageId: { $in: pool.map((item) => item.imageDoc._id) }, deletedAt: null })
+        .select('imageId categoryId')
+        .lean();
+      const kindOf = photoKinds(pool.map((item) => String(item.imageDoc._id)), boxes);
       const { train: trainList, val: valList, test: testList } = splitDatasetByGroup(pool, dataset, (item) =>
-        withBoxes.has(String(item.imageDoc._id)) ? 'defect' : 'good'
+        kindOf.get(String(item.imageDoc._id))
       );
 
       const imagesTrainPath = path.join(datasetPath, 'images', 'train');

@@ -30,6 +30,8 @@ const classKey = (name) => String(name || '').trim().toLowerCase().replace(/[\s_
 const HIDDEN_KEYS = new Set(PLAYGROUND_HIDDEN_CLASSES.map(classKey));
 /** Whether a label name is hidden in the Playground */
 const isPlaygroundHiddenClass = (name) => HIDDEN_KEYS.has(classKey(name));
+/** Whether a label marks a good part ("good_nail"), so reports don't count it as a defect */
+const isGoodPartClass = (name) => /^good( |$)/.test(classKey(name));
 const PLAYGROUND_REPORT_LIFETIME_MS = 24 * 60 * 60 * 1000; // 24 hours
 const REPORTS_DIR = path.join(process.cwd(), 'reports', 'playground');
 const GSN_LOGO = path.join(__dirname, '..', 'assets', 'gsn-logo.png');
@@ -73,15 +75,16 @@ async function readResultPhotos(job) {
     for (const file of (await fsPromises.readdir(dir)).sort()) {
       if (!/\.(jpe?g|png)$/i.test(file) || photos.some((p) => p.file === file)) continue;
       const meta = byName.get(file) || {};
-      const classes = (meta.byClass || [])
+      const labels = (meta.byClass || [])
         .filter((c) => (c.count ?? 1) > 0)
         .map((c) => ({
           name: String(c.class || c.className || '').replace(/_/g, ' '),
           count: c.count ?? 1,
           confidence: typeof c.avgConfidence === 'number' ? c.avgConfidence : null,
         }));
-      const found = classes.map((c) => `${c.name}${c.count > 1 ? ` ×${c.count}` : ''}`);
-      photos.push({ file, path: path.join(dir, file), originalName: meta.originalName || file, found, classes, width: meta.imageWidth, height: meta.imageHeight });
+      const classes = labels.filter((c) => !isGoodPartClass(c.name)); // the defects
+      const found = labels.map((c) => `${c.name}${c.count > 1 ? ` ×${c.count}` : ''}`);
+      photos.push({ file, path: path.join(dir, file), originalName: meta.originalName || file, found, labels, classes, width: meta.imageWidth, height: meta.imageHeight });
     }
   }
   return photos;
@@ -418,7 +421,7 @@ async function writeReportCsv(info, photos, defects, csvPath) {
       p.found.length ? p.found.join('; ') : 'nothing',
       p.classes.reduce((sum, c) => sum + c.count, 0),
       ...defects.map((d) => p.classes.find((c) => c.name === d.name)?.count ?? 0),
-      p.classes
+      p.labels
         .filter((c) => c.confidence !== null)
         .map((c) => `${c.name} ${Math.round(c.confidence * 100)}%`)
         .join('; '),
@@ -500,7 +503,7 @@ async function writeReportExcel(info, photos, defects, excelPath) {
       p.found.length ? p.found.join(', ') : 'nothing',
       p.classes.reduce((sum, c) => sum + c.count, 0),
       ...defects.map((d) => p.classes.find((c) => c.name === d.name)?.count ?? 0),
-      p.classes
+      p.labels
         .filter((c) => c.confidence !== null)
         .map((c) => `${c.name} ${Math.round(c.confidence * 100)}%`)
         .join(', '),
@@ -578,6 +581,9 @@ module.exports = {
   PLAYGROUND_TEST_LIFETIME_MS,
   PLAYGROUND_HIDDEN_CLASSES,
   isPlaygroundHiddenClass,
+  isGoodPartClass,
+  readResultPhotos,
+  summarise,
   PLAYGROUND_REPORT_LIFETIME_MS,
   isPlaygroundCustomer,
   closeRun,

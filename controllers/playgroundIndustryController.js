@@ -8,7 +8,7 @@ const INDUSTRY_ID = /^[a-z0-9_-]{1,40}$/;
 const DEFAULT_DIFFICULTY = {
   food: 'easy',
   electronics: 'medium',
-  automotive: 'medium',
+  steel: 'easy',
   pharma: 'medium',
   plastics: 'hard',
   textiles: 'hard',

@@ -184,12 +184,37 @@ function splitDatasetByGroup(imageList, config, groupOf) {
   return { train, val, test };
 }
 
+/** Smallest class that still reaches train, val and test when split on its own */
+const MIN_PHOTOS_PER_CLASS = 5;
+
+/**
+ * The group each labelled photo is split in (see splitDatasetByGroup). When every photo shows one
+ * class and each class has enough photos, that is its class, so train, val and test each get all
+ * classes in proportion. Otherwise it is only 'defect' (has boxes) or 'good'.
+ * @param {string[]} photoIds
+ * @param {Array<{ imageId: any, categoryId: any }>} boxes
+ * @returns {Map<string, string>} photo id -> group
+ */
+function photoKinds(photoIds, boxes) {
+  const classes = new Map(photoIds.map((id) => [id, new Set()]));
+  for (const box of boxes) classes.get(String(box.imageId))?.add(String(box.categoryId));
+  const kinds = new Map(photoIds.map((id) => [id, [...classes.get(id)][0] ?? 'good']));
+  const sizes = new Map();
+  for (const kind of kinds.values()) sizes.set(kind, (sizes.get(kind) || 0) + 1);
+  const byClass =
+    [...classes.values()].every((c) => c.size <= 1) &&
+    [...sizes].every(([kind, n]) => kind === 'good' || n >= MIN_PHOTOS_PER_CLASS);
+  if (byClass) return kinds;
+  return new Map(photoIds.map((id) => [id, classes.get(id).size > 0 ? 'defect' : 'good']));
+}
+
 module.exports = {
   DEFAULT_SPLIT_CONFIG,
   getSplitConfig,
   splitShares,
   splitDataset,
   splitDatasetByGroup,
+  photoKinds,
   createSeededRng,
   seededShuffle,
 };

@@ -2,7 +2,7 @@ const mongoose = require('mongoose');
 
 /**
  * Superadmin settings for a Playground industry ("world"), keyed by the industry id the web app uses
- * (electronics, food, automotive, pharma, plastics, textiles). For now: how hard it is, shown as a
+ * (electronics, food, steel, pharma, plastics, textiles). For now: how hard it is, shown as a
  * small bar on the industry card. null = no bar.
  */
 const DIFFICULTIES = ['easy', 'medium', 'hard'];

@@ -1,6 +1,7 @@
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
+const { photosToLabel, pickPhotosToLabel } = require('../services/samplePhotoPicker');
 const Dataset = require('../models/Dataset');
 const Category = require('../models/Category');
 const storageAdapter = require('../services/storageAdapter');
@@ -35,7 +36,7 @@ async function loadVisibleLibrary() {
   const items = await SampleLibraryItem.find({ isVisible: true }).lean();
   if (items.length === 0) return [];
   const datasets = await Dataset.find({ ...readyGsnDatasetFilter, _id: { $in: items.map((i) => i.datasetId) } })
-    .select('project version storagePath totalImages trainCount valCount testCount labels datasetType createdAt')
+    .select('project version storagePath totalImages trainCount valCount testCount labels datasetType createdAt files.type files.storedName files.storedPath')
     .lean();
   const byId = new Map(datasets.map((d) => [String(d._id), d]));
   return items
@@ -101,6 +102,8 @@ const listSamples = async (req, res) => {
           project: d.project,
           version: d.version,
           totalImages: d.totalImages || 0,
+          // Its own photos without copies: what a student can choose from to label themselves
+          photosToLabel: photosToLabel(d).length,
           trainCount: d.trainCount || 0,
           valCount: d.valCount || 0,
           testCount: d.testCount || 0,
@@ -210,14 +213,14 @@ const importSampleDataset = async (req, res) => {
   }
 };
 
-/** Data-augmentation copies in a sample ("..._aug_3.jpg"): left out when labelling it yourself */
-const AUGMENTED_COPY = /_aug_\d+/i;
+/** Fewest photos a student can ask for: every set needs a few of each type */
+const MIN_PHOTOS_TO_LABEL = 10;
 
 /**
- * POST /api/samples/datasets/:datasetId/label-yourself  { project }
+ * POST /api/samples/datasets/:datasetId/label-yourself  { project, count? }
  *
  * A GSN sample's photos without GSN's labels, in the caller's project, for them to label and
- * train on. The photos are hard links into GSN's folder (no extra disk; a plain copy where a
+ * train on: `count` of them with the classes shared out evenly, or all of them. The photos are hard links into GSN's folder (no extra disk; a plain copy where a
  * link can't be made), so it goes through the same preparation, labelling and training as an
  * upload, but doesn't count as one of the company's own datasets (utils/usage ownDatasetFilter).
  */
@@ -229,6 +232,11 @@ const labelSampleYourself = async (req, res) => {
     if (!isGsn && req.user.access?.features?.trainOnOwnDatasets !== true) {
       const message = 'Your plan doesn\'t include labelling and training your own datasets.';
       return res.status(403).json({ error: message, message });
+    }
+    const count = req.body?.count == null ? null : Number(req.body.count);
+    if (count !== null && (!Number.isInteger(count) || count < MIN_PHOTOS_TO_LABEL)) {
+      const message = `Choose at least ${MIN_PHOTOS_TO_LABEL} photos.`;
+      return res.status(400).json({ error: message, message });
     }
 
     const item = await SampleLibraryItem.findOne({ datasetId: req.params.datasetId, isVisible: true })
@@ -255,17 +263,7 @@ const labelSampleYourself = async (req, res) => {
       });
     }
 
-    const images = source.files.filter((f) => f.type === 'image' && f.storedPath);
-    const originals = images.filter((f) => !AUGMENTED_COPY.test(f.storedName || f.storedPath));
-    // Some samples list a photo in two sets (e.g. train and test): copy each photo once, or the
-    // project would count photos the labelling tool can't show
-    const seen = new Set();
-    const photos = (originals.length > 0 ? originals : images).filter((f) => {
-      const name = path.basename(f.storedName || f.storedPath).toLowerCase();
-      if (seen.has(name)) return false;
-      seen.add(name);
-      return true;
-    });
+    const photos = await pickPhotosToLabel(source, count);
     if (photos.length === 0) return res.status(400).json({ error: 'No photos', message: 'This sample has no photos' });
 
     const version = await uniqueName(`${toSafeName(item.name, 'sample')}-my-labels`, async (name) =>
