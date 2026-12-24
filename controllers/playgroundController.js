@@ -8,6 +8,7 @@ const Model = require('../models/Model');
 const Dataset = require('../models/Dataset');
 const SampleLibraryItem = require('../models/SampleLibraryItem');
 const PlaygroundReport = require('../models/PlaygroundReport');
+const PlaygroundIntro = require('../models/PlaygroundIntro');
 const auditService = require('../services/auditService');
 const storageAdapter = require('../services/storageAdapter');
 const { inferenceQueue } = require('../queue');
@@ -514,6 +515,33 @@ const practiceDone = async (req, res) => {
   }
 };
 
+/** Whether this student has been through the Introduction */
+const getIntro = async (req, res) => {
+  try {
+    const { id: userId, company } = req.user;
+    res.json({ done: !!company && !!(await PlaygroundIntro.exists({ userId, company })) });
+  } catch (error) {
+    console.error('[playground] introduction failed:', error);
+    res.status(500).json({ error: 'Could not load progress', message: error.message });
+  }
+};
+
+const postIntroDone = async (req, res) => {
+  try {
+    const { id: userId, company } = req.user;
+    if (!company) return res.status(400).json({ error: 'No organisation', message: 'Create or join an organisation first.' });
+    try {
+      await PlaygroundIntro.updateOne({ userId, company }, { $setOnInsert: { doneAt: new Date() } }, { upsert: true });
+    } catch (error) {
+      if (error.code !== 11000) throw error; // saved by another request at the same moment
+    }
+    res.json({ done: true });
+  } catch (error) {
+    console.error('[playground] introduction done failed:', error);
+    res.status(500).json({ error: 'Could not save progress', message: error.message });
+  }
+};
+
 /** The student's levels, for "Continue" on the overview */
 const getLevels = async (req, res) => {
   try {
@@ -569,6 +597,8 @@ const postBadgesSeen = async (req, res) => {
 
 module.exports = {
   startLevelOneTest,
+  getIntro,
+  postIntroDone,
   getBadges,
   postBadgesSeen,
   getLevels,

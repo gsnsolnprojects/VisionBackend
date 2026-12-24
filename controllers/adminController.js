@@ -15,6 +15,7 @@ const MobileInspectConfig = require('../models/MobileInspectConfig');
 const AuditLog = require('../models/AuditLog');
 const PlaygroundLevelProgress = require('../models/PlaygroundLevelProgress');
 const PlaygroundProgress = require('../models/PlaygroundProgress');
+const PlaygroundIntro = require('../models/PlaygroundIntro');
 const PlaygroundBadge = require('../models/PlaygroundBadge');
 const PlaygroundReport = require('../models/PlaygroundReport');
 const UsageCarryover = require('../models/UsageCarryover');
@@ -848,6 +849,7 @@ async function deleteCompanyData(companyName) {
     mobileInspectConfigs: MobileInspectConfig,
     levelProgress: PlaygroundLevelProgress,
     playgroundProgress: PlaygroundProgress,
+    introductions: PlaygroundIntro,
     badges: PlaygroundBadge,
     reports: PlaygroundReport,
     usageCarryover: UsageCarryover,
